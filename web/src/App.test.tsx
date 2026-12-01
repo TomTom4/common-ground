@@ -75,3 +75,34 @@ test("an extraction error is shown with its code", async () => {
   expect(await screen.findByText("TERRAFORM_PARSE_ERROR")).toBeInTheDocument();
   expect(screen.getByText("infra/broken.tf: unexpected end of file")).toBeInTheDocument();
 });
+
+class FakeSocket {
+  static last: FakeSocket | null = null;
+  onmessage: ((e: { data: string }) => void) | null = null;
+  onclose: (() => void) | null = null;
+  constructor(public url: string) {
+    FakeSocket.last = this;
+  }
+  close() {}
+  emit(data: unknown) {
+    this.onmessage?.({ data: JSON.stringify(data) });
+  }
+}
+
+test("a graph_changed event reloads the canvas and clears an old error", async () => {
+  vi.stubGlobal("WebSocket", FakeSocket);
+  responses["/api/graph?level=1"] = { status: 422, error: "TERRAFORM_PARSE_ERROR", message: "infra/x.tf: oops" };
+  render(<App />);
+  expect(await screen.findByText("TERRAFORM_PARSE_ERROR")).toBeInTheDocument();
+  expect(FakeSocket.last?.url).toMatch(/^ws:\/\/.*\/api\/events$/);
+
+  responses["/api/graph?level=1"] = {
+    level: 1,
+    nodes: [{ id: "database:main", kind: "database", name: "main", props: { engine: "postgres", size: "small" }, source_refs: [] }],
+    relations: [],
+  };
+  FakeSocket.last!.emit({ type: "graph_changed" });
+
+  expect(await screen.findByText("Postgres · small")).toBeInTheDocument();
+  expect(screen.queryByText("TERRAFORM_PARSE_ERROR")).not.toBeInTheDocument();
+});

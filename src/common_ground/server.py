@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Callable
 
-from fastapi import Body, FastAPI
+from fastapi import Body, FastAPI, WebSocket, WebSocketDisconnect
+from watchfiles import awatch
 from fastapi.responses import FileResponse, JSONResponse
 
 from common_ground.concepts import ConceptGraph, Node, Relation
-from common_ground.config import load
+from common_ground.config import CONFIG_FILE, ConfigError, load
 from common_ground import edits
 from common_ground.extract import ExtractError, extract
 
@@ -41,9 +44,61 @@ def _relation_json(rel: Relation) -> dict[str, Any]:
     return {"kind": str(rel.kind), "source": rel.source, "target": rel.target, "props": dict(rel.props)}
 
 
-def create_app(repo: Path, static_dir: Path = STATIC_DIR, read_graph: ReadGraph = extract) -> FastAPI:
-    app = FastAPI(title="Common Ground", docs_url=None, redoc_url=None)
+def _watch_filter(repo: Path) -> Callable[[Any, str], bool]:
+    """Only changes that can change the graph: infra, services, the config."""
+
+    def relevant(_change: Any, path: str) -> bool:
+        try:
+            paths = load(repo).paths
+            dirs = [repo / paths.infra, repo / paths.services]
+        except ConfigError:
+            dirs = [repo / "infra", repo / "services"]
+        p = Path(path).resolve()
+        return p == repo / CONFIG_FILE or any(p.is_relative_to(d) for d in dirs)
+
+    return relevant
+
+
+def create_app(
+    repo: Path, static_dir: Path = STATIC_DIR, read_graph: ReadGraph = extract, watch: bool = True
+) -> FastAPI:
+    repo = repo.resolve()
+    clients: set[WebSocket] = set()
+
+    async def broadcast(message: dict[str, str]) -> None:
+        for ws in list(clients):
+            try:
+                await ws.send_json(message)
+            except Exception:
+                clients.discard(ws)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        stop = asyncio.Event()
+
+        async def watcher() -> None:
+            # debounce: a burst of saves (or one multi-file edit) gives one event
+            async for _ in awatch(repo, watch_filter=_watch_filter(repo), debounce=300, step=50, stop_event=stop):
+                await broadcast({"type": "graph_changed"})
+
+        task = asyncio.create_task(watcher()) if watch else None
+        yield
+        stop.set()
+        if task:
+            await task
+
+    app = FastAPI(title="Common Ground", docs_url=None, redoc_url=None, lifespan=lifespan)
     static_root = static_dir.resolve()
+
+    @app.websocket("/api/events")
+    async def events(ws: WebSocket) -> None:
+        await ws.accept()
+        clients.add(ws)
+        try:
+            while True:
+                await ws.receive_text()
+        except WebSocketDisconnect:
+            clients.discard(ws)
 
     @app.get("/api/graph")
     def graph(level: int = 1) -> Any:

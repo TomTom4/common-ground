@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Background, BackgroundVariant, Controls, ReactFlow } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { AlertTriangle, Moon, Plus, Sun } from "lucide-react";
 import { ApiFailure, fetchConfig, fetchGraph, type ApiError, type Graph, type ProjectConfig } from "@/api";
 import { layout, nodeTypes } from "@/canvas";
+import { useGraphEvents } from "@/events";
 import { useTheme } from "@/theme";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -17,12 +18,21 @@ export default function App() {
   const [error, setError] = useState<ApiError | null>(null);
   const level = 1;
 
+  const loadGraph = useCallback(() => {
+    fetchGraph(level)
+      .then((g) => {
+        setGraph(g);
+        setError(null);
+      })
+      .catch((e) => setError(e instanceof ApiFailure ? e.body : { error: "NETWORK", message: String(e) }));
+  }, [level]);
+
   useEffect(() => {
     fetchConfig().then(setConfig);
-    fetchGraph(level)
-      .then(setGraph)
-      .catch((e) => setError(e instanceof ApiFailure ? e.body : { error: "NETWORK", message: String(e) }));
-  }, []);
+    loadGraph();
+  }, [loadGraph]);
+
+  useGraphEvents(loadGraph);
 
   const { nodes, edges } = useMemo(() => (graph ? layout(graph) : { nodes: [], edges: [] }), [graph]);
 

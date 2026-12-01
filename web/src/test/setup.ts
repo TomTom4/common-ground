@@ -17,3 +17,11 @@ window.matchMedia ??= ((query: string) => ({
 import { cleanup } from "@testing-library/react";
 import { afterEach } from "vitest";
 afterEach(() => cleanup());
+
+// Default: a silent socket, so tests never try a real connection.
+class SilentSocket {
+  onmessage = null;
+  onclose = null;
+  close() {}
+}
+globalThis.WebSocket = SilentSocket as unknown as typeof WebSocket;
