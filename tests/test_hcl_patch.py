@@ -133,3 +133,36 @@ def test_replace_multiline_value():
 def test_insert_after_multiline_value():
     out = HclDocument(MULTI).set_attribute(BILLING, "name", '"billing"').text
     assert out == MULTI.replace("  ]\n", '  ]\n  name = "billing"\n')
+
+
+class TestChildBlocks:
+    def test_append_child_block_after_existing_children_with_indentation(self):
+        env = 'env {\n  name  = "A"\n  value = "1"\n}\n'
+        out = doc().append_child_block(ORDERS + ("template", "containers"), env).text
+        assert out == SOURCE.replace(
+            '      image = "orders:latest"\n',
+            '      image = "orders:latest"\n      env {\n        name  = "A"\n        value = "1"\n      }\n',
+        )
+
+    def test_append_child_block_twice_keeps_both(self):
+        env = 'env {\n  name = "{n}"\n}\n'
+        d = doc()
+        for n in ("A", "B"):
+            d = d.append_child_block(ORDERS + ("template", "containers"), env.replace("{n}", n))
+        assert d.text.index('name = "A"') < d.text.index('name = "B"')
+
+    def test_append_child_block_creates_missing_parents(self):
+        out = doc().append_child_block(ORDERS + ("template", "volumes"), 'x {\n}\n').text
+        assert "    volumes {\n      x {\n      }\n    }\n  }\n}\n" in out
+
+    def test_remove_child_block_matching_a_predicate(self):
+        env = lambda n: f'env {{\n  name = "{n}"\n}}\n'
+        d = doc()
+        for n in ("A", "B"):
+            d = d.append_child_block(ORDERS + ("template", "containers"), env(n))
+        out = d.remove_child_blocks(
+            ORDERS + ("template", "containers"), "env", lambda body: '"A"' in body
+        ).text
+        assert 'name = "A"' not in out
+        assert 'name = "B"' in out
+        assert out == doc().append_child_block(ORDERS + ("template", "containers"), env("B")).text

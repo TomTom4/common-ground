@@ -132,6 +132,27 @@ class ConceptGraph:
             key=lambda r: (r.kind, r.target),
         )
 
+    def relations_to(self, node_id: str) -> list[Relation]:
+        return sorted((r for r in self._relations if r.target == node_id), key=lambda r: (r.kind, r.source))
+
+    def copy(self) -> ConceptGraph:
+        c = ConceptGraph()
+        c._nodes = dict(self._nodes)
+        c._relations = list(self._relations)
+        return c
+
+    def replace(self, node: Node) -> None:
+        self.get(node.id)
+        self._nodes[node.id] = node
+
+    def remove(self, node_id: str) -> None:
+        self.get(node_id)
+        del self._nodes[node_id]
+        self._relations = [r for r in self._relations if node_id not in (r.source, r.target)]
+
+    def unlink(self, source: str, target: str) -> None:
+        self._relations = [r for r in self._relations if (r.source, r.target) != (source, target)]
+
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, ConceptGraph):
             return NotImplemented

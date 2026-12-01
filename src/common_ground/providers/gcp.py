@@ -53,7 +53,27 @@ def _database(r: Resource) -> Node:
 
 
 def _referenced_databases(r: Resource) -> set[str]:
-    return set(re.findall(rf"{DATABASE}\.(\w+)", json.dumps(r.body)))
+    return set(re.findall(rf"{DATABASE}\.([\w-]+)", json.dumps(r.body)))
+
+
+def env_prefix(database: str) -> str:
+    return database.upper().replace("-", "_")
+
+
+def connection_env(database: str) -> str:
+    return f"{env_prefix(database)}_DB_CONNECTION"
+
+
+def access_env(database: str) -> str:
+    return f"{env_prefix(database)}_DB_ACCESS"
+
+
+def _env(r: Resource) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for containers in block(r.body, "template").get("containers", []):
+        for env in containers.get("env", []):
+            out[unquote(env.get("name", '""'))] = unquote(env.get("value", '""'))
+    return out
 
 
 def to_graph(resources: list[Resource], repo: Path, config: Config) -> ConceptGraph:
@@ -67,6 +87,89 @@ def to_graph(resources: list[Resource], repo: Path, config: Config) -> ConceptGr
             graph.add(_database(r))
     for r in services:
         for name in sorted(_referenced_databases(r) & databases):
-            # read-only detection arrives with the link convention in step 5
-            graph.link(Relation(RelationKind.LINK, f"service:{r.label}", f"database:{name}", {"access": "rw"}))
+            access = _env(r).get(access_env(name), "rw")
+            graph.link(Relation(RelationKind.LINK, f"service:{r.label}", f"database:{name}", {"access": access}))
     return graph
+
+
+# ---- rendering (concept -> Terraform text) --------------------------------
+
+ENGINE_VERSION = {"postgres": "POSTGRES_16", "mysql": "MYSQL_8_0"}
+SIZE_TIER = {"small": "db-custom-1-3840", "medium": "db-custom-2-7680", "large": "db-custom-8-30720"}
+
+
+def database_file(name: str) -> str:
+    return f"{name}_db.tf"
+
+
+def render_database(name: str, engine: str, size: str, region: str) -> str:
+    return f'''\
+resource "{DATABASE}" "{name}" {{
+  name                = "{name}"
+  database_version    = "{ENGINE_VERSION[engine]}"
+  region              = "{region}"
+  deletion_protection = true
+
+  settings {{
+    tier = "{SIZE_TIER[size]}"
+  }}
+}}
+'''
+
+
+def render_providers(region: str) -> str:
+    return f'''\
+terraform {{
+  required_providers {{
+    google = {{
+      source  = "hashicorp/google"
+      version = "~> 6.0"
+    }}
+  }}
+}}
+
+provider "google" {{
+  project = var.project
+  region  = "{region}"
+}}
+
+variable "project" {{
+  type        = string
+  description = "GCP project id"
+}}
+'''
+
+
+INGRESS = {"public": "INGRESS_TRAFFIC_ALL", "internal": "INGRESS_TRAFFIC_INTERNAL_ONLY"}
+# Google's sample image until the service's own image is built and pushed.
+PLACEHOLDER_IMAGE = "us-docker.pkg.dev/cloudrun/container/hello"
+
+
+def service_file(name: str) -> str:
+    return f"{name}.tf"
+
+
+def render_service(name: str, exposure: str, min_instances: int, max_instances: int, region: str) -> str:
+    return f'''\
+resource "{SERVICE}" "{name}" {{
+  name     = "{name}"
+  location = "{region}"
+  ingress  = "{INGRESS[exposure]}"
+
+  template {{
+    scaling {{
+      min_instance_count = {min_instances}
+      max_instance_count = {max_instances}
+    }}
+
+    containers {{
+      # TODO: build services/{name} and push it, then use that image.
+      image = "{PLACEHOLDER_IMAGE}"
+    }}
+  }}
+}}
+'''
+
+
+def render_env(name: str, value: str) -> str:
+    return f"env {{\n  name  = \"{name}\"\n  value = {value}\n}}\n"

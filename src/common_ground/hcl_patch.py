@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Callable
 
 import hcl2
 from lark import Token, Tree
@@ -184,11 +185,44 @@ class HclDocument:
         sep = "" if base.endswith("\n\n") else "\n"
         return HclDocument(base + sep + block_text)
 
+    def append_child_block(self, path: BlockPath, block_text: str) -> HclDocument:
+        """Add a (possibly repeated) nested block as the last child of `path`."""
+        chain, rest = self._walk(path)
+        if not chain:
+            raise BlockNotFound(" ".join(path))
+        parent = chain[-1]
+        indent = self._child_indent(parent)
+        opening, closing = [], []
+        for depth, ident in enumerate(rest):
+            pad = indent + "  " * depth
+            opening.append(f"{pad}{ident} {{\n")
+            closing.insert(0, f"{pad}}}\n")
+        inner = indent + "  " * len(rest)
+        body = "".join(f"{inner}{line}\n" if line else "\n" for line in block_text.rstrip("\n").split("\n"))
+        at = self._closing_line_start(parent)
+        return self._splice(at, at, "".join(opening) + body + "".join(closing))
+
+    def remove_child_blocks(self, path: BlockPath, ident: str, match: Callable[[str], bool]) -> HclDocument:
+        """Remove the nested `ident` blocks of `path` whose text matches."""
+        chain, rest = self._walk(path)
+        if not chain or rest:
+            raise BlockNotFound(" ".join(path))
+        doc: HclDocument = self
+        targets = [
+            b.node for b in self._blocks_in(chain[-1].body)
+            if b.key == (ident,) and match(self.text[b.node.meta.start_pos : b.node.meta.end_pos])
+        ]
+        for node in sorted(targets, key=lambda n: n.meta.start_pos, reverse=True):
+            doc = doc._remove_node(node)
+        return doc
+
     def remove_block(self, path: BlockPath) -> HclDocument:
         chain, rest = self._walk(path)
         if not chain or rest:
             raise BlockNotFound(" ".join(path))
-        node = chain[-1].node
+        return self._remove_node(chain[-1].node)
+
+    def _remove_node(self, node: Tree) -> HclDocument:
         start = self._line_start(node.meta.start_pos)
         # take comment lines directly attached above (no blank line between)
         while start > 0:

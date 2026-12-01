@@ -60,3 +60,17 @@ def read_dir(directory: Path, repo: Path) -> list[Resource]:
                 for label, body in by_label.items():
                     resources.append(Resource(unquote(rtype), unquote(label), body, rel))
     return resources
+
+
+def has_provider(directory: Path, name: str) -> bool:
+    if not directory.is_dir():
+        return False
+    for tf in directory.glob("*.tf"):
+        try:
+            parsed = hcl2.loads(tf.read_text())
+        except Exception:
+            continue
+        for entry in parsed.get("provider", []):
+            if name in {unquote(k) for k in entry}:
+                return True
+    return False

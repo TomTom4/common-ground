@@ -5,16 +5,26 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable
 
-from fastapi import FastAPI
+from fastapi import Body, FastAPI
 from fastapi.responses import FileResponse, JSONResponse
 
 from common_ground.concepts import ConceptGraph, Node, Relation
 from common_ground.config import load
+from common_ground import edits
 from common_ground.extract import ExtractError, extract
 
 STATIC_DIR = Path(__file__).parent / "static"
 
 ReadGraph = Callable[[Path], ConceptGraph]
+
+EDIT_OPS = {
+    "add_service": edits.AddService,
+    "add_database": edits.AddDatabase,
+    "link": edits.Link,
+    "unlink": edits.Unlink,
+    "set_stack": edits.SetStack,
+    "remove": edits.Remove,
+}
 
 
 def _node_json(node: Node) -> dict[str, Any]:
@@ -47,6 +57,22 @@ def create_app(repo: Path, static_dir: Path = STATIC_DIR, read_graph: ReadGraph 
             "nodes": [_node_json(n) for n in nodes],
             "relations": [_relation_json(r) for n in nodes for r in g.relations_from(n.id)],
         }
+
+    @app.post("/api/edits")
+    def edit(body: dict[str, Any] = Body(...)) -> Any:
+        op = body.pop("op", None)
+        cls = EDIT_OPS.get(op)
+        if cls is None:
+            return JSONResponse({"error": "INVALID_EDIT", "message": f"unknown op {op!r}; use one of: {', '.join(EDIT_OPS)}"}, status_code=422)
+        try:
+            command = cls(**body)
+        except TypeError as e:
+            return JSONResponse({"error": "INVALID_EDIT", "message": f"{op}: {e}"}, status_code=422)
+        try:
+            result = edits.apply(repo, command)
+        except edits.EditError as e:
+            return JSONResponse({"error": e.code, "message": str(e)}, status_code=422)
+        return {"created": result.created, "changed": result.changed, "deleted": result.deleted, "notes": result.notes}
 
     @app.get("/api/config")
     def config() -> dict[str, str]:

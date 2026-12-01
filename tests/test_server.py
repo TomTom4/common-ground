@@ -104,3 +104,39 @@ class TestRealExtraction:
         assert r.status_code == 422
         assert r.json()["error"] == "TERRAFORM_PARSE_ERROR"
         assert "infra/broken.tf" in r.json()["message"]
+
+
+class TestEditsApi:
+    def test_add_then_read_back(self, repo, static):
+        c = TestClient(create_app(repo, static_dir=static))
+        r = c.post("/api/edits", json={"op": "add_database", "name": "main", "engine": "postgres", "size": "small"})
+        assert r.status_code == 200
+        assert r.json()["created"] == ["infra/main_db.tf", "infra/providers.tf"]
+        assert [n["id"] for n in c.get("/api/graph").json()["nodes"]] == ["database:main"]
+
+    def test_every_op_is_routed(self, repo, static):
+        c = TestClient(create_app(repo, static_dir=static))
+        steps = [
+            {"op": "add_service", "name": "orders", "framework": "fastapi", "exposure": "public"},
+            {"op": "add_database", "name": "main", "engine": "postgres", "size": "small"},
+            {"op": "link", "service": "orders", "database": "main", "access": "ro"},
+            {"op": "set_stack", "node_id": "service:orders", "props": {"max_instances": 5}},
+            {"op": "unlink", "service": "orders", "database": "main"},
+            {"op": "remove", "node_id": "database:main"},
+        ]
+        for step in steps:
+            r = c.post("/api/edits", json=step)
+            assert r.status_code == 200, (step, r.json())
+
+    def test_edit_error_is_typed_json(self, repo, static):
+        c = TestClient(create_app(repo, static_dir=static))
+        r = c.post("/api/edits", json={"op": "remove", "node_id": "service:nope"})
+        assert r.status_code == 422
+        assert r.json()["error"] == "UNKNOWN_NODE"
+
+    def test_malformed_edit(self, repo, static):
+        c = TestClient(create_app(repo, static_dir=static))
+        for body in ({"op": "explode"}, {"op": "add_database", "name": "x"}):
+            r = c.post("/api/edits", json=body)
+            assert r.status_code == 422
+            assert r.json()["error"] == "INVALID_EDIT"

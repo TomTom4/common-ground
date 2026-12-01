@@ -108,3 +108,45 @@ class TestGraph:
         b = ConceptGraph()
         b.add(service("orders", framework="django"))
         assert a != b
+
+
+class TestGraphUpdates:
+    def graph(self) -> ConceptGraph:
+        g = ConceptGraph()
+        g.add(service("orders", exposure="public"))
+        g.add(database("main"))
+        g.link(Relation(RelationKind.LINK, "service:orders", "database:main", {"access": "rw"}))
+        return g
+
+    def test_copy_is_independent(self):
+        g = self.graph()
+        c = g.copy()
+        c.add(service("billing"))
+        assert c != g
+        assert g.copy() == g
+
+    def test_replace_node_keeps_relations(self):
+        g = self.graph()
+        g.replace(service("orders", exposure="internal"))
+        assert g.get("service:orders").props["exposure"] == "internal"
+        assert len(g.relations_from("service:orders")) == 1
+
+    def test_replace_unknown_raises(self):
+        with pytest.raises(UnknownNode):
+            self.graph().replace(service("nope"))
+
+    def test_remove_node_drops_its_relations(self):
+        g = self.graph()
+        g.remove("database:main")
+        assert g.relations_from("service:orders") == []
+        with pytest.raises(UnknownNode):
+            g.get("database:main")
+
+    def test_unlink(self):
+        g = self.graph()
+        g.unlink("service:orders", "database:main")
+        assert g.relations_from("service:orders") == []
+
+    def test_relations_to(self):
+        g = self.graph()
+        assert [r.source for r in g.relations_to("database:main")] == ["service:orders"]
