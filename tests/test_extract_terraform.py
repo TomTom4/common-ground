@@ -81,8 +81,31 @@ def test_invalid_hcl_is_a_typed_error_naming_the_file(repo):
     assert "infra/broken.tf" in str(e.value)
 
 
-def test_aws_provider_is_not_supported_yet(repo):
-    (repo / CONFIG_FILE).write_text('provider = "aws"\n')
-    with pytest.raises(ExtractError) as e:
-        extract(repo)
-    assert e.value.code == "PROVIDER_NOT_IMPLEMENTED"
+
+
+def _shape(graph: ConceptGraph):
+    """Concepts without code locations: what must be equal across clouds."""
+    nodes = {(n.id, tuple(sorted(n.props.items()))) for n in graph.nodes_at(1)}
+    links = {(r.source, r.target, tuple(sorted(r.props.items())))
+             for n in graph.nodes_at(1) for r in graph.relations_from(n.id)}
+    return nodes, links
+
+
+def test_aws_and_gcp_fixtures_give_the_same_concepts():
+    assert _shape(extract(FIXTURES / "aws_basic")) == _shape(extract(FIXTURES / "gcp_basic"))
+
+
+def test_aws_source_refs_point_at_ecs_and_rds():
+    g = extract(FIXTURES / "aws_basic")
+    assert g.get("service:orders").source_refs[0] == SourceRef("infra/services.tf", "aws_ecs_service.orders")
+    assert g.get("database:main").source_refs[0] == SourceRef("infra/database.tf", "aws_db_instance.main")
+
+
+def test_aws_access_comes_from_the_env_local(tmp_path):
+    shutil.copytree(FIXTURES / "aws_basic", tmp_path / "r")
+    tf = tmp_path / "r" / "infra" / "services.tf"
+    tf.write_text(tf.read_text().replace(
+        "DB_CONNECTION = aws_db_instance.main.endpoint",
+        'DB_CONNECTION = aws_db_instance.main.endpoint\n    MAIN_DB_ACCESS = "ro"'))
+    g = extract(tmp_path / "r")
+    assert g.relations_from("service:orders")[0].props == {"access": "ro"}

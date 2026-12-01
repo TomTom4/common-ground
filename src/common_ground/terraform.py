@@ -74,3 +74,21 @@ def has_provider(directory: Path, name: str) -> bool:
             if name in {unquote(k) for k in entry}:
                 return True
     return False
+
+
+def read_locals(directory: Path, repo: Path) -> dict[str, tuple[Any, str]]:
+    """local name -> (value, repo-relative file)."""
+    out: dict[str, tuple[Any, str]] = {}
+    if not directory.is_dir():
+        return out
+    for tf in sorted(directory.glob("*.tf")):
+        rel = tf.relative_to(repo).as_posix()
+        try:
+            parsed = hcl2.loads(tf.read_text())
+        except Exception as e:
+            raise TerraformParseError(rel, str(e).splitlines()[0] if str(e) else type(e).__name__) from None
+        for entry in parsed.get("locals", []):
+            for name, value in entry.items():
+                if not name.startswith("__"):
+                    out[name] = (value, rel)
+    return out

@@ -12,11 +12,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from common_ground.concepts import ConceptGraph, Kind, Node, Relation, RelationKind, SourceRef, UnknownNode
-from common_ground.config import Config, Provider, load
+from common_ground.config import Config, load
 from common_ground.extract import ExtractError, extract
-from common_ground.providers import gcp
+from common_ground import providers
 from common_ground import skeletons
-from common_ground.hcl_patch import HclDocument
+from common_ground.hcl_patch import HclDocument, PatchError
 from common_ground.terraform import has_provider
 
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,48}$")
@@ -125,13 +125,17 @@ def _check_free(repo: Path, rel: str) -> None:
         raise EditError("PATH_TAKEN", f"{rel} already exists and was not created by Common Ground")
 
 
+def _prov(config: Config):
+    return providers.get(config.provider)
+
+
 def _bootstrap(repo: Path, config: Config, writes: dict[str, str | None]) -> None:
-    infra = repo / config.paths.infra
-    if has_provider(infra, "google"):
+    prov = _prov(config)
+    if has_provider(repo / config.paths.infra, prov.TF_PROVIDER):
         return
     rel = f"{config.paths.infra}/providers.tf"
     _check_free(repo, rel)
-    writes[rel] = gcp.render_providers(config.region)
+    writes[rel] = prov.render_providers(config.region)
 
 
 # ---- planning -------------------------------------------------------------
@@ -142,16 +146,17 @@ def _plan_add_database(e: AddDatabase, graph: ConceptGraph, repo: Path, config: 
     _check_choice("engine", e.engine, ENGINES)
     _check_choice("size", e.size, SIZES)
     _check_new(graph, f"{Kind.DATABASE}:{e.name}")
-    rel = f"{config.paths.infra}/{gcp.database_file(e.name)}"
+    prov = _prov(config)
+    rel = f"{config.paths.infra}/{prov.database_file(e.name)}"
     _check_free(repo, rel)
 
     writes: dict[str, str | None] = {}
     _bootstrap(repo, config, writes)
-    writes[rel] = gcp.render_database(e.name, e.engine, e.size, config.region)
+    writes[rel] = prov.render_database(e.name, e.engine, e.size, config.region)
 
     expected = graph.copy()
     expected.add(Node.create(Kind.DATABASE, e.name, {"engine": e.engine, "size": e.size},
-                             [SourceRef(rel, f"{gcp.DATABASE}.{e.name}")]))
+                             [SourceRef(rel, f"{prov.DATABASE}.{e.name}")]))
     return _Plan(writes, expected)
 
 
@@ -166,14 +171,15 @@ def _plan_add_service(e: AddService, graph: ConceptGraph, repo: Path, config: Co
     _check_choice("exposure", e.exposure, EXPOSURES)
     _check_scaling(e.min_instances, e.max_instances)
     _check_new(graph, f"{Kind.SERVICE}:{e.name}")
-    rel = f"{config.paths.infra}/{gcp.service_file(e.name)}"
+    prov = _prov(config)
+    rel = f"{config.paths.infra}/{prov.service_file(e.name)}"
     folder = f"{config.paths.services}/{e.name}"
     _check_free(repo, rel)
     _check_free(repo, folder)
 
     writes: dict[str, str | None] = {}
     _bootstrap(repo, config, writes)
-    writes[rel] = gcp.render_service(e.name, e.exposure, e.min_instances, e.max_instances, config.region)
+    writes[rel] = prov.render_service(e.name, e.exposure, e.min_instances, e.max_instances, config.region)
     for sub, text in skeletons.render(e.framework, e.name).items():
         writes[f"{folder}/{sub}"] = text
 
@@ -182,7 +188,7 @@ def _plan_add_service(e: AddService, graph: ConceptGraph, repo: Path, config: Co
         Kind.SERVICE, e.name,
         {"framework": e.framework, "exposure": e.exposure,
          "min_instances": e.min_instances, "max_instances": e.max_instances},
-        [SourceRef(rel, f"{gcp.SERVICE}.{e.name}")],
+        [SourceRef(rel, f"{prov.SERVICE}.{e.name}")],
     ))
     return _Plan(writes, expected, [f"{folder}: {e.framework} skeleton with GET /health"])
 
@@ -194,28 +200,18 @@ def _existing(graph: ConceptGraph, node_id: str) -> Node:
         raise EditError("UNKNOWN_NODE", f"{node_id} does not exist") from None
 
 
-def _service_doc(repo: Path, node: Node) -> tuple[str, HclDocument, tuple[str, ...]]:
-    ref = node.source_refs[0]
-    path = ("resource", gcp.SERVICE, node.name, "template", "containers")
-    return ref.path, HclDocument((repo / ref.path).read_text()), path
+def _doc(repo: Path, node: Node) -> tuple[str, HclDocument]:
+    rel = node.source_refs[0].path
+    return rel, HclDocument((repo / rel).read_text())
 
 
 def _plan_link(e: Link, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
     _check_choice("access", e.access, ACCESS)
     svc = _existing(graph, f"{Kind.SERVICE}:{e.service}")
     db = _existing(graph, f"{Kind.DATABASE}:{e.database}")
-    rel, doc, containers = _service_doc(repo, svc)
-    access_name = gcp.access_env(e.database)
+    rel, doc = _doc(repo, svc)
     linked = any(r.target == db.id for r in graph.relations_from(svc.id))
-
-    if not linked:
-        doc = doc.append_child_block(
-            containers,
-            gcp.render_env(gcp.connection_env(e.database), f"{gcp.DATABASE}.{e.database}.connection_name"),
-        )
-    elif doc.has_block(containers):
-        doc = doc.remove_child_blocks(containers, "env", lambda t: f'"{access_name}"' in t)
-    doc = doc.append_child_block(containers, gcp.render_env(access_name, f'"{e.access}"'))
+    doc = _prov(config).patch_link(doc, e.service, e.database, e.access, linked)
 
     expected = graph.copy()
     expected.unlink(svc.id, db.id)
@@ -228,10 +224,8 @@ def _plan_unlink(e: Unlink, graph: ConceptGraph, repo: Path, config: Config) -> 
     db = _existing(graph, f"{Kind.DATABASE}:{e.database}")
     if not any(r.target == db.id for r in graph.relations_from(svc.id)):
         raise EditError("NOT_LINKED", f"{svc.id} is not linked to {db.id}")
-    rel, doc, containers = _service_doc(repo, svc)
-    ref, access_name = f"{gcp.DATABASE}.{e.database}.", f'"{gcp.access_env(e.database)}"'
-    if doc.has_block(containers):
-        doc = doc.remove_child_blocks(containers, "env", lambda t: ref in t or access_name in t)
+    rel, doc = _doc(repo, svc)
+    doc = _prov(config).patch_unlink(doc, e.service, e.database)
 
     expected = graph.copy()
     expected.unlink(svc.id, db.id)
@@ -247,25 +241,22 @@ def _plan_set_stack(e: SetStack, graph: ConceptGraph, repo: Path, config: Config
     if unknown:
         raise EditError("INVALID_VALUE", f"unknown {node.kind} props: {', '.join(sorted(unknown))}")
     props = {**node.props, **e.props}
-    ref = node.source_refs[0]
-    doc = HclDocument((repo / ref.path).read_text())
+    prov = _prov(config)
+    rel, doc = _doc(repo, node)
 
     if node.kind is Kind.SERVICE:
         _check_choice("exposure", props["exposure"], EXPOSURES)
         _check_scaling(props["min_instances"], props["max_instances"])
-        top = ("resource", gcp.SERVICE, node.name)
         if "exposure" in e.props:
-            doc = doc.set_attribute(top, "ingress", f'"{gcp.INGRESS[props["exposure"]]}"')
-        for key, attr in (("min_instances", "min_instance_count"), ("max_instances", "max_instance_count")):
-            if key in e.props:
-                doc = doc.set_attribute(top + ("template", "scaling"), attr, str(int(props[key])))
+            doc = prov.patch_exposure(doc, node.name, props["exposure"])
+        doc = prov.patch_scaling(doc, node.name, e.props.get("min_instances"), e.props.get("max_instances"))
     else:
         _check_choice("size", props["size"], SIZES)
-        doc = doc.set_attribute(("resource", gcp.DATABASE, node.name, "settings"), "tier", f'"{gcp.SIZE_TIER[props["size"]]}"')
+        doc = prov.patch_size(doc, node.name, props["size"])
 
     expected = graph.copy()
     expected.replace(Node.create(node.kind, node.name, props, node.source_refs))
-    return _Plan({ref.path: doc.text}, expected)
+    return _Plan({rel: doc.text}, expected)
 
 
 def _plan_remove(e: Remove, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
@@ -273,16 +264,16 @@ def _plan_remove(e: Remove, graph: ConceptGraph, repo: Path, config: Config) -> 
     users = graph.relations_to(node.id)
     if users:
         raise EditError("IN_USE", f"{node.id} is linked from {', '.join(r.source for r in users)}; unlink first")
-    ref = node.source_refs[0]
-    resource_type = gcp.SERVICE if node.kind is Kind.SERVICE else gcp.DATABASE
-    doc = HclDocument((repo / ref.path).read_text()).remove_block(("resource", resource_type, node.name))
+    prov = _prov(config)
+    rel, doc = _doc(repo, node)
+    doc = prov.remove_service(doc, node.name) if node.kind is Kind.SERVICE else prov.remove_database(doc, node.name)
     notes = []
     if node.kind is Kind.SERVICE and (repo / config.paths.services / node.name).exists():
         notes.append(f"{config.paths.services}/{node.name} kept: delete the code yourself if you don't need it")
 
     expected = graph.copy()
     expected.remove(node.id)
-    return _Plan({ref.path: doc.text if doc.text.strip() else None}, expected, notes)
+    return _Plan({rel: doc.text if doc.text.strip() else None}, expected, notes)
 
 
 _PLANNERS = {
@@ -330,14 +321,16 @@ def _rollback(repo: Path, originals: dict[str, bytes | None], created_dirs: list
 
 def apply(repo: Path, edit: Edit) -> EditResult:
     config = load(repo)
-    if config.provider is not Provider.GCP:
-        raise EditError("PROVIDER_NOT_IMPLEMENTED", f"{config.provider} edits arrive in step 6")
     try:
         graph = extract(repo)
     except ExtractError as e:
         raise EditError(e.code, str(e)) from None
 
-    plan = _PLANNERS[type(edit)](edit, graph, repo, config)
+    try:
+        plan = _PLANNERS[type(edit)](edit, graph, repo, config)
+    except PatchError as e:
+        raise EditError("UNSUPPORTED_LAYOUT", f"can't find where to edit: {e}. "
+                        "The code is laid out differently from what Common Ground writes.") from None
     originals, created_dirs = _write_all(repo, plan.writes)
     try:
         actual = extract(repo)

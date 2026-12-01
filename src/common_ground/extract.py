@@ -5,9 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 
 from common_ground.concepts import ConceptGraph
-from common_ground.config import Provider, load
-from common_ground.providers import gcp
-from common_ground.terraform import TerraformParseError, read_dir
+from common_ground import providers
+from common_ground.config import load
+from common_ground.terraform import TerraformParseError, read_dir, read_locals
 
 
 class ExtractError(Exception):
@@ -18,10 +18,10 @@ class ExtractError(Exception):
 
 def extract(repo: Path) -> ConceptGraph:
     config = load(repo)
-    if config.provider is not Provider.GCP:
-        raise ExtractError("PROVIDER_NOT_IMPLEMENTED", f"{config.provider} support arrives in step 6")
+    infra = repo / config.paths.infra
     try:
-        resources = read_dir(repo / config.paths.infra, repo)
+        resources = read_dir(infra, repo)
+        locals_ = read_locals(infra, repo)
     except TerraformParseError as e:
         raise ExtractError("TERRAFORM_PARSE_ERROR", str(e)) from None
-    return gcp.to_graph(resources, repo, config)
+    return providers.get(config.provider).to_graph(resources, locals_, repo, config)

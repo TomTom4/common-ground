@@ -13,6 +13,7 @@ from common_ground.terraform import Resource, block, unquote
 
 SERVICE = "google_cloud_run_v2_service"
 DATABASE = "google_sql_database_instance"
+TF_PROVIDER = "google"
 
 _INTERNAL_INGRESS = {"INGRESS_TRAFFIC_INTERNAL_ONLY", "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"}
 # Cloud Run defaults when the scaling block is absent.
@@ -76,7 +77,7 @@ def _env(r: Resource) -> dict[str, str]:
     return out
 
 
-def to_graph(resources: list[Resource], repo: Path, config: Config) -> ConceptGraph:
+def to_graph(resources: list[Resource], locals_: dict, repo: Path, config: Config) -> ConceptGraph:
     graph = ConceptGraph()
     services = [r for r in resources if r.type == SERVICE]
     for r in services:
@@ -173,3 +174,54 @@ resource "{SERVICE}" "{name}" {{
 
 def render_env(name: str, value: str) -> str:
     return f"env {{\n  name  = \"{name}\"\n  value = {value}\n}}\n"
+
+
+# ---- patching (edits on existing code) ------------------------------------
+# Every provider module exposes these same functions; edits.py stays cloud-neutral.
+
+def _svc(name: str) -> tuple[str, ...]:
+    return ("resource", SERVICE, name)
+
+
+def _containers(name: str) -> tuple[str, ...]:
+    return _svc(name) + ("template", "containers")
+
+
+def patch_exposure(doc, name: str, exposure: str):
+    return doc.set_attribute(_svc(name), "ingress", f'"{INGRESS[exposure]}"')
+
+
+def patch_scaling(doc, name: str, min_instances: int | None, max_instances: int | None):
+    for attr, value in (("min_instance_count", min_instances), ("max_instance_count", max_instances)):
+        if value is not None:
+            doc = doc.set_attribute(_svc(name) + ("template", "scaling"), attr, str(int(value)))
+    return doc
+
+
+def patch_size(doc, name: str, size: str):
+    return doc.set_attribute(("resource", DATABASE, name, "settings"), "tier", f'"{SIZE_TIER[size]}"')
+
+
+def patch_link(doc, service: str, database: str, access: str, linked: bool):
+    if not linked:
+        doc = doc.append_child_block(
+            _containers(service), render_env(connection_env(database), f"{DATABASE}.{database}.connection_name")
+        )
+    elif doc.has_block(_containers(service)):
+        doc = doc.remove_child_blocks(_containers(service), "env", lambda t: f'"{access_env(database)}"' in t)
+    return doc.append_child_block(_containers(service), render_env(access_env(database), f'"{access}"'))
+
+
+def patch_unlink(doc, service: str, database: str):
+    if not doc.has_block(_containers(service)):
+        return doc
+    ref, name = f"{DATABASE}.{database}.", f'"{access_env(database)}"'
+    return doc.remove_child_blocks(_containers(service), "env", lambda t: ref in t or name in t)
+
+
+def remove_service(doc, name: str):
+    return doc.remove_block(_svc(name))
+
+
+def remove_database(doc, name: str):
+    return doc.remove_block(("resource", DATABASE, name))

@@ -166,3 +166,65 @@ class TestChildBlocks:
         assert 'name = "A"' not in out
         assert 'name = "B"' in out
         assert out == doc().append_child_block(ORDERS + ("template", "containers"), env("B")).text
+
+
+LOCALS = '''\
+locals {
+  orders_env = {
+    SERVICE_NAME = "orders" # theirs
+  }
+}
+'''
+L = ("locals",)
+
+
+class TestObjectKeys:
+    def test_longer_key_realigns_an_aligned_object_like_terraform_fmt(self):
+        out = HclDocument(LOCALS).set_object_key(L, "orders_env", "MAIN_DB_ACCESS", '"ro"').text
+        assert out == LOCALS.replace(
+            'SERVICE_NAME = "orders" # theirs\n',
+            'SERVICE_NAME   = "orders" # theirs\n    MAIN_DB_ACCESS = "ro"\n',
+        )
+
+    def test_unaligned_object_is_left_alone(self):
+        src = 'locals {\n  e = {\n    A = 1\n    LONG_KEY = 2\n  }\n}\n'
+        out = HclDocument(src).set_object_key(L, "e", "LONGEST_KEY", "3").text
+        assert out == src.replace("    LONG_KEY = 2\n", "    LONG_KEY = 2\n    LONGEST_KEY = 3\n")
+
+    def test_short_key_aligns_with_group(self):
+        out = HclDocument(LOCALS).set_object_key(L, "orders_env", "A", "1").text
+        assert '    A            = 1\n' in out
+
+    def test_replace_existing_value_in_place(self):
+        out = HclDocument(LOCALS).set_object_key(L, "orders_env", "SERVICE_NAME", '"x"').text
+        assert out == LOCALS.replace('"orders"', '"x"')
+
+    def test_remove_keys(self):
+        d = HclDocument(LOCALS)
+        for k in ("A", "B"):
+            d = d.set_object_key(L, "orders_env", k, "1")
+        out = d.remove_object_keys(L, "orders_env", lambda k, v: k in ("A", "B")).text
+        assert out == LOCALS
+
+    def test_attribute_must_be_an_object(self):
+        with pytest.raises(PatchError):
+            HclDocument('locals {\n  x = 1\n}\n').set_object_key(L, "x", "k", "1")
+
+    def test_remove_keys_by_value(self):
+        out = HclDocument(LOCALS).remove_object_keys(L, "orders_env", lambda k, v: '"orders"' in v).text
+        assert "SERVICE_NAME" not in out
+
+    def test_second_locals_block_is_found(self):
+        src = 'locals {\n  a = 1\n}\n\n' + LOCALS
+        out = HclDocument(src).set_object_key(L, "orders_env", "X", "1").text
+        assert "    X            = 1\n" in out
+
+
+def test_remove_attribute_line():
+    out = doc().remove_attribute(ORDERS, "location").text
+    assert out == SOURCE.replace('  location = "europe-west1"\n', "")
+
+
+def test_remove_attribute_in_second_locals_block():
+    src = 'locals {\n  a = 1\n}\n\nlocals {\n  b = 2\n}\n'
+    assert HclDocument(src).remove_attribute(("locals",), "b").text == 'locals {\n  a = 1\n}\n\nlocals {\n}\n'
