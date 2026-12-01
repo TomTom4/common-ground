@@ -1,0 +1,88 @@
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from common_ground.concepts import ConceptGraph, Kind, Node, Relation, RelationKind, SourceRef
+from common_ground.config import CONFIG_FILE
+from common_ground.server import create_app
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    (tmp_path / CONFIG_FILE).write_text('provider = "gcp"\nregion = "europe-west1"\n')
+    return tmp_path
+
+
+@pytest.fixture
+def static(tmp_path: Path) -> Path:
+    d = tmp_path / "static"
+    (d / "assets").mkdir(parents=True)
+    (d / "index.html").write_text("<!doctype html><title>Common Ground</title>")
+    (d / "assets" / "app.js").write_text("console.log('hi')")
+    return d
+
+
+def client(repo: Path, static: Path, read_graph=None) -> TestClient:
+    kwargs = {"read_graph": read_graph} if read_graph else {}
+    return TestClient(create_app(repo, static_dir=static, **kwargs))
+
+
+class TestApi:
+    def test_empty_repo_gives_empty_level_1_graph(self, repo, static):
+        r = client(repo, static).get("/api/graph")
+        assert r.status_code == 200
+        assert r.json() == {"level": 1, "nodes": [], "relations": []}
+
+    def test_graph_json_shape(self, repo, static):
+        def read(_repo: Path) -> ConceptGraph:
+            g = ConceptGraph()
+            g.add(Node.create(Kind.SERVICE, "orders", {"framework": "fastapi"},
+                              [SourceRef("infra/orders.tf", "google_cloud_run_v2_service.orders")]))
+            g.add(Node.create(Kind.DATABASE, "main", {"engine": "postgres"}))
+            g.link(Relation(RelationKind.LINK, "service:orders", "database:main", {"access": "rw"}))
+            return g
+
+        body = client(repo, static, read).get("/api/graph").json()
+        assert body["nodes"] == [
+            {"id": "database:main", "kind": "database", "name": "main",
+             "props": {"engine": "postgres"}, "source_refs": []},
+            {"id": "service:orders", "kind": "service", "name": "orders",
+             "props": {"framework": "fastapi"},
+             "source_refs": [{"path": "infra/orders.tf",
+                              "address": "google_cloud_run_v2_service.orders"}]},
+        ]
+        assert body["relations"] == [
+            {"kind": "link", "source": "service:orders", "target": "database:main",
+             "props": {"access": "rw"}},
+        ]
+
+    def test_config_endpoint(self, repo, static):
+        r = client(repo, static).get("/api/config")
+        assert r.json() == {"repo": repo.name, "provider": "gcp", "region": "europe-west1"}
+
+    def test_unknown_api_route_is_404_not_index(self, repo, static):
+        assert client(repo, static).get("/api/nope").status_code == 404
+
+
+class TestStatic:
+    def test_root_serves_index(self, repo, static):
+        r = client(repo, static).get("/")
+        assert r.status_code == 200
+        assert "<title>Common Ground</title>" in r.text
+
+    def test_assets_have_content_type(self, repo, static):
+        r = client(repo, static).get("/assets/app.js")
+        assert r.status_code == 200
+        assert "javascript" in r.headers["content-type"]
+
+    def test_unknown_page_falls_back_to_index(self, repo, static):
+        # client-side routes like /level/2/service:orders
+        r = client(repo, static).get("/level/2/service:orders")
+        assert r.status_code == 200
+        assert "<title>Common Ground</title>" in r.text
+
+    def test_missing_build_gives_typed_error(self, repo, tmp_path):
+        r = client(repo, tmp_path / "nope").get("/")
+        assert r.status_code == 503
+        assert r.json()["error"] == "UI_NOT_BUILT"

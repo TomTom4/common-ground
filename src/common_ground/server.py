@@ -1,0 +1,73 @@
+"""Local web server: JSON API for the concept graph + the built React app."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Callable
+
+from fastapi import FastAPI
+from fastapi.responses import FileResponse, JSONResponse
+
+from common_ground.concepts import ConceptGraph, Node, Relation
+from common_ground.config import load
+
+STATIC_DIR = Path(__file__).parent / "static"
+
+ReadGraph = Callable[[Path], ConceptGraph]
+
+
+def _empty_graph(_repo: Path) -> ConceptGraph:
+    # Replaced by the Terraform extractor in step 3.
+    return ConceptGraph()
+
+
+def _node_json(node: Node) -> dict[str, Any]:
+    return {
+        "id": node.id,
+        "kind": str(node.kind),
+        "name": node.name,
+        "props": dict(node.props),
+        "source_refs": [{"path": r.path, "address": r.address} for r in node.source_refs],
+    }
+
+
+def _relation_json(rel: Relation) -> dict[str, Any]:
+    return {"kind": str(rel.kind), "source": rel.source, "target": rel.target, "props": dict(rel.props)}
+
+
+def create_app(repo: Path, static_dir: Path = STATIC_DIR, read_graph: ReadGraph = _empty_graph) -> FastAPI:
+    app = FastAPI(title="Common Ground", docs_url=None, redoc_url=None)
+    static_root = static_dir.resolve()
+
+    @app.get("/api/graph")
+    def graph(level: int = 1) -> dict[str, Any]:
+        g = read_graph(repo)
+        nodes = g.nodes_at(level)
+        return {
+            "level": level,
+            "nodes": [_node_json(n) for n in nodes],
+            "relations": [_relation_json(r) for n in nodes for r in g.relations_from(n.id)],
+        }
+
+    @app.get("/api/config")
+    def config() -> dict[str, str]:
+        c = load(repo)
+        return {"repo": repo.resolve().name, "provider": str(c.provider), "region": c.region}
+
+    @app.get("/api/{rest:path}")
+    def api_not_found(rest: str) -> JSONResponse:
+        return JSONResponse({"error": "NOT_FOUND", "path": f"/api/{rest}"}, status_code=404)
+
+    @app.get("/{path:path}")
+    def ui(path: str):
+        index = static_root / "index.html"
+        if not index.exists():
+            return JSONResponse(
+                {"error": "UI_NOT_BUILT", "message": "run `npm run build` in web/"}, status_code=503
+            )
+        candidate = (static_root / path).resolve()
+        if path and candidate.is_file() and candidate.is_relative_to(static_root):
+            return FileResponse(candidate)
+        return FileResponse(index)
+
+    return app

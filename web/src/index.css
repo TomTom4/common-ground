@@ -1,0 +1,67 @@
+@import "tailwindcss";
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap");
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Studio (light) */
+:root {
+  --background: #fafafa;
+  --foreground: #18181b;
+  --card: #ffffff;
+  --muted: #f4f4f5;
+  --muted-foreground: #71717a;
+  --border: #e4e4e7;
+  --ring: #4f46e5;
+  --primary: #4f46e5;
+  --primary-foreground: #ffffff;
+  --service: #4f46e5;
+  --database: #0d9488;
+  --grid: #eeeef2;
+  --radius: 0.875rem;
+}
+
+/* Graphite (dark) */
+.dark {
+  --background: #16181d;
+  --foreground: #e6e8ec;
+  --card: #1c1f26;
+  --muted: #232731;
+  --muted-foreground: #8a90a0;
+  --border: #2e323c;
+  --ring: #c6f432;
+  --primary: #c6f432;
+  --primary-foreground: #16181d;
+  --service: #c6f432;
+  --database: #a78bfa;
+  --grid: #1f222a;
+}
+
+@theme inline {
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-ring: var(--ring);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-service: var(--service);
+  --color-database: var(--database);
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  background: var(--background);
+  color: var(--foreground);
+}
+
+/* React Flow chrome follows the theme */
+.react-flow { background: var(--background); }
+.react-flow__controls-button {
+  background: var(--card);
+  border-color: var(--border);
+  fill: var(--foreground);
+}

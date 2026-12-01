@@ -1,0 +1,142 @@
+"""Language-agnostic concept graph.
+
+Nodes are concepts (Service, Database, ...), never code text. Each node keeps
+`source_refs` pointing at the code it was read from, because the code is the
+source of truth and edits must land back there.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import StrEnum
+from types import MappingProxyType
+from typing import Any, Iterable, Mapping
+
+
+class Kind(StrEnum):
+    SERVICE = "service"
+    DATABASE = "database"
+
+
+_LEVEL: dict[Kind, int] = {
+    Kind.SERVICE: 1,
+    Kind.DATABASE: 1,
+}
+
+
+class RelationKind(StrEnum):
+    LINK = "link"
+
+
+class UnknownNode(KeyError):
+    pass
+
+
+class DuplicateNode(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class SourceRef:
+    path: str
+    address: str
+
+
+def _freeze(props: Mapping[str, Any] | None) -> Mapping[str, Any]:
+    return MappingProxyType(dict(props or {}))
+
+
+@dataclass(frozen=True)
+class Node:
+    id: str
+    kind: Kind
+    name: str
+    props: Mapping[str, Any] = field(default_factory=lambda: _freeze(None))
+    source_refs: tuple[SourceRef, ...] = ()
+
+    @classmethod
+    def create(
+        cls,
+        kind: Kind,
+        name: str,
+        props: Mapping[str, Any] | None = None,
+        source_refs: Iterable[SourceRef] = (),
+    ) -> Node:
+        return cls(f"{kind}:{name}", kind, name, _freeze(props), tuple(source_refs))
+
+    @property
+    def level(self) -> int:
+        return _LEVEL[self.kind]
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Node):
+            return NotImplemented
+        return (self.id, self.kind, self.name, dict(self.props), self.source_refs) == (
+            other.id,
+            other.kind,
+            other.name,
+            dict(other.props),
+            other.source_refs,
+        )
+
+    def __hash__(self) -> int:
+        return hash(self.id)
+
+
+@dataclass(frozen=True)
+class Relation:
+    kind: RelationKind
+    source: str
+    target: str
+    props: Mapping[str, Any] = field(default_factory=dict)
+
+    def _key(self) -> tuple:
+        return (self.kind, self.source, self.target, sorted(dict(self.props).items()))
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Relation):
+            return NotImplemented
+        return self._key() == other._key()
+
+    def __hash__(self) -> int:
+        return hash((self.kind, self.source, self.target))
+
+
+class ConceptGraph:
+    def __init__(self) -> None:
+        self._nodes: dict[str, Node] = {}
+        self._relations: list[Relation] = []
+
+    def add(self, node: Node) -> None:
+        if node.id in self._nodes:
+            raise DuplicateNode(node.id)
+        self._nodes[node.id] = node
+
+    def get(self, node_id: str) -> Node:
+        try:
+            return self._nodes[node_id]
+        except KeyError:
+            raise UnknownNode(node_id) from None
+
+    def nodes_at(self, level: int) -> list[Node]:
+        return sorted((n for n in self._nodes.values() if n.level == level), key=lambda n: n.id)
+
+    def link(self, relation: Relation) -> None:
+        self.get(relation.source)
+        self.get(relation.target)
+        self._relations.append(relation)
+
+    def relations_from(self, node_id: str) -> list[Relation]:
+        return sorted(
+            (r for r in self._relations if r.source == node_id),
+            key=lambda r: (r.kind, r.target),
+        )
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, ConceptGraph):
+            return NotImplemented
+        return self._nodes == other._nodes and sorted(
+            self._relations, key=Relation._key
+        ) == sorted(other._relations, key=Relation._key)
+
+    __hash__ = None  # type: ignore[assignment]

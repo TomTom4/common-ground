@@ -1,0 +1,85 @@
+# Common Ground: plan
+
+## Summary
+
+Common Ground is an editor that works with concepts instead of text. It shows any codebase as a C4-style diagram you can drill into, and every edit you make in the diagram becomes a real change to the code.
+
+- **The code is the source of truth.** The diagram is always rebuilt from the code, and edits become precise code changes.
+- **Slice 1 covers level 1 only:** services and databases, read from and written to Terraform.
+- **It runs as a local web app.** You start it like lavish: `uvx common-ground .` opens the diagram in the browser.
+- **The model doesn't depend on any cloud.** `common-ground.toml` records the provider, and provider adapters translate the model to Terraform for that cloud.
+- **Edits take one of two paths.** Structural edits are applied by the engine itself, the same way every time. Open-ended edits go to Claude through `common-ground poll`.
+
+- **Theme: Studio in light mode, Graphite in dark mode.** Both share Inter, the layout and the shapes; only the colours change (indigo/teal ↔ lime/violet). The app follows the OS setting and has a toggle. It follows familiar SaaS conventions, so new users feel at home.
+
+Estimate for slice 1: about 2½ weeks of focused work.
+
+## The four levels (target)
+
+| Level | You see | You edit | Code behind |
+|---|---|---|---|
+| 1. Infra | services, databases, links | add/remove/connect, runtime (FastAPI/Django), DB engine | Terraform |
+| 2. Application | inside a service: entrypoints, modules, layers | add a module, an endpoint, a layer | app skeleton |
+| 3. Core concepts | ports, adapters, aggregates, entities, value objects, patterns | add a port, an aggregate, an adapter | classes, interfaces |
+| 4. Object | one concept's fields, invariants, methods | the object itself | the source of that object |
+
+## Level 1: minimum concepts to be useful
+
+Clicking a node opens an edit panel where you choose its stack. Every choice must be readable back from the code.
+
+**Must have (slice 1)**
+
+| Concept | Stack choices | Read from |
+|---|---|---|
+| Service | framework: FastAPI / Django; exposure: public / internal; scaling: min/max | Terraform (Cloud Run / ECS) + `services/<name>/pyproject.toml` |
+| Database | engine: Postgres / MySQL; size: small / medium / large | Terraform (Cloud SQL / RDS) |
+| Link (service → db) | access: read-write / read-only | generated secret + env var + IAM grant |
+| Environment (a setting, not a node) | provider: GCP / AWS; region; name | `common-ground.toml` |
+
+**Later (slice 1b, ~1 day each):** Queue/Topic, Object storage, Cache, Frontend, Scheduled job.
+
+Choosing a framework at level 1 creates a minimal service folder (`pyproject.toml`, `main.py`, `Dockerfile`), which pulls a thin piece of level 2 into slice 1.
+
+## Architecture
+
+```
+code on disk ──extract──▶ concept graph ──▶ server ──▶ browser (React Flow)
+     ▲                                                     │
+     └──── engine edit (deterministic) ◀── edit command ◀──┤
+     └──── Claude (via `poll`)         ◀── open-ended edit ◀┘
+```
+
+| Module | Role |
+|---|---|
+| `concepts/` | Concept graph. Each node has an id, a kind, a level, its properties and `source_refs` (the file and block it came from). Holds no code text. |
+| `config/` | Reads `common-ground.toml` (`provider`, `region`, project settings). On first run, `init` asks which provider to use. |
+| `providers/{gcp,aws}/` | Two-way mapping between concepts and Terraform resources, e.g. Service ↔ `google_cloud_run_v2_service`, Database ↔ `google_sql_database_instance`. |
+| `extract/terraform.py` | Turns `*.tf` files into the concept graph, using the provider's mapping. |
+| `edits/` | Commands (`AddService`, `AddDatabase`, `Link`, `SetStack`, `Remove`), each turned into a patch on the files. Patches keep formatting and leave hand-written code untouched. |
+| `server/` | FastAPI app: `GET /graph?level=1`, `POST /edits`, and a WebSocket that pushes graph updates when files change (`watchfiles`). |
+| `cli.py` | Commands `open`, `poll`, `reply`, `stop`. Output is designed for agents: stdout carries only the result plus a `next_step`, and errors have typed codes. One background server runs on loopback. |
+| `web/` | React + TypeScript + Vite, React Flow for the canvas, Tailwind + shadcn/ui for the UI. Studio (light) and Graphite (dark) are two colour-token sets switched with a `.dark` class. The built files ship inside the Python package. |
+
+### Serving
+
+`uvx common-ground .` starts FastAPI (uvicorn) on 127.0.0.1. It serves the built React app at `/`, the graph at `GET /api/graph`, edits at `POST /api/edits`, and live updates on `WS /api/events`. Users only need `uvx`; Node is used only at build time. In development, `vite dev` proxies to FastAPI.
+
+## Slice 1 steps (TDD: red, then green, then refactor)
+
+Each step starts with a failing test.
+
+1. **Concept graph model** (½ day). Red: build the graph, look up nodes by level, keep ids stable. Green: dataclasses.
+2. **Config + `init`** (½ day). Red: parse the toml; a missing provider gives the typed error `PROVIDER_NOT_SET`. Green: config loader and the `init` prompt.
+3. **Extraction: Terraform (GCP) + service stack** (2 days). Red: golden fixtures (a `.tf` folder plus `services/*`, and the graph they should produce), covering Service (framework/exposure/scaling), Database (engine/size) and Link (access). Green: parser, GCP mapping, and framework detection from `pyproject.toml`.
+4. **Spike: formatting-preserving HCL patching** (1 day). This is the riskiest step. Red: add a block to a hand-formatted file and get back exactly the expected bytes. Pick a library (`python-hcl2` writer, `hcledit` binary, or our own block-level splicing) based on these tests.
+5. **Engine edits** (3 days). Red, one test per command: `AddService(framework)`, `AddDatabase(engine, size)`, `Link(access)`, `SetStack`, `Remove`: edit → patch → re-extract → the expected graph. Green: the commands plus FastAPI and Django skeleton templates.
+6. **AWS provider** (1 day). Red: the same graph-level fixtures as GCP, run against AWS resources. This proves the model doesn't depend on any cloud.
+7. **Server + file watch** (1 day). Red: API tests with `httpx`; touching a file pushes an update over the WebSocket. Green: FastAPI app.
+8. **Web UI, level 1** (2 days). Red: Playwright e2e test: open, add a DB, and see it in both the diagram and the `.tf` file. Green: React Flow canvas and edit panel.
+9. **CLI and agent loop** (1 day). Red: `open` starts a single server; `poll` returns the queued open-ended edits; `reply` sends a reply to the UI. Green: CLI.
+
+## After slice 1
+
+- Level 2: detect FastAPI or Django and generate a service skeleton.
+- Level 3: recognise DDD and hexagonal concepts (naming, base classes, folders, with annotations as a fallback). Python first, then other languages through tree-sitter.
+- Level 4: object view and editor.
