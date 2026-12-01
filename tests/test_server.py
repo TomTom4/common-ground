@@ -86,3 +86,21 @@ class TestStatic:
         r = client(repo, tmp_path / "nope").get("/")
         assert r.status_code == 503
         assert r.json()["error"] == "UI_NOT_BUILT"
+
+
+class TestRealExtraction:
+    def test_default_reader_is_the_terraform_extractor(self, static):
+        fixture = Path(__file__).parent / "fixtures" / "gcp_basic"
+        body = TestClient(create_app(fixture, static_dir=static)).get("/api/graph").json()
+        assert [n["id"] for n in body["nodes"]] == [
+            "database:analytics", "database:main", "service:billing", "service:orders",
+        ]
+        assert len(body["relations"]) == 2
+
+    def test_extraction_error_is_typed_json(self, repo, static):
+        (repo / "infra").mkdir()
+        (repo / "infra" / "broken.tf").write_text('resource "x" "y" {\n')
+        r = TestClient(create_app(repo, static_dir=static)).get("/api/graph")
+        assert r.status_code == 422
+        assert r.json()["error"] == "TERRAFORM_PARSE_ERROR"
+        assert "infra/broken.tf" in r.json()["message"]

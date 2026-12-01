@@ -4,11 +4,11 @@ import { test } from "@playwright/test";
 test.skip(!process.env.SHOTS, "screenshots only on demand");
 
 for (const scheme of ["light", "dark"] as const) {
-  test(`screenshot ${scheme}`, async ({ page }) => {
+  test(`screenshot gcp ${scheme}`, async ({ page }) => {
     await page.setViewportSize({ width: 1100, height: 640 });
     await page.emulateMedia({ colorScheme: scheme });
-    await page.goto("/");
-    await page.getByText("Nothing here yet").waitFor();
-    await page.screenshot({ path: `../.lavish/skeleton-${scheme}.png` });
+    await page.goto("http://127.0.0.1:4400/");
+    await page.getByText("orders", { exact: true }).waitFor();
+    await page.screenshot({ path: `../.lavish/gcp-${scheme}.png` });
   });
 }

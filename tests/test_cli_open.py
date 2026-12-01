@@ -46,13 +46,13 @@ def running():
 
 
 def test_open_prints_url_and_serves_api(tmp_path, running):
-    (tmp_path / CONFIG_FILE).write_text('provider = "aws"\n')
+    (tmp_path / CONFIG_FILE).write_text('provider = "gcp"\n')
     _, fields = running(tmp_path)
 
     assert fields["url"].startswith("http://127.0.0.1:")
     assert "next_step" in fields
     r = httpx.get(fields["url"] + "/api/config", timeout=5)
-    assert r.json()["provider"] == "aws"
+    assert r.json()["provider"] == "gcp"
     assert httpx.get(fields["url"] + "/api/graph", timeout=5).json()["nodes"] == []
 
 

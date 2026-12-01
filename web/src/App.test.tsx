@@ -3,15 +3,20 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import App from "./App";
 
-const responses: Record<string, unknown> = {
+let responses: Record<string, unknown>;
+const EMPTY: Record<string, unknown> = {
   "/api/config": { repo: "demo", provider: "gcp", region: "europe-west1" },
   "/api/graph?level=1": { level: 1, nodes: [], relations: [] },
 };
 
 beforeEach(() => {
+  responses = { ...EMPTY };
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (url: string) => new Response(JSON.stringify(responses[url]))),
+    vi.fn(async (url: string) => {
+      const body = responses[url] as { status?: number } & Record<string, unknown>;
+      return new Response(JSON.stringify(body), { status: body?.status ?? 200 });
+    }),
   );
   document.documentElement.classList.remove("dark");
   localStorage.clear();
@@ -41,4 +46,32 @@ test("theme toggle switches the dark class and remembers it", async () => {
 
   await userEvent.click(screen.getByRole("button", { name: /switch to light theme/i }));
   expect(document.documentElement).not.toHaveClass("dark");
+});
+
+test("extracted nodes are drawn with their stack, and the empty state is gone", async () => {
+  responses["/api/graph?level=1"] = {
+    level: 1,
+    nodes: [
+      { id: "database:main", kind: "database", name: "main", props: { engine: "postgres", size: "medium" }, source_refs: [] },
+      { id: "service:orders", kind: "service", name: "orders", props: { framework: "fastapi", exposure: "public" }, source_refs: [] },
+    ],
+    relations: [{ kind: "link", source: "service:orders", target: "database:main", props: { access: "rw" } }],
+  };
+  render(<App />);
+  expect(await screen.findByText("orders")).toBeInTheDocument();
+  expect(screen.getByText("FastAPI · public")).toBeInTheDocument();
+  expect(screen.getByText("main")).toBeInTheDocument();
+  expect(screen.getByText("Postgres · medium")).toBeInTheDocument();
+  expect(screen.queryByText("Nothing here yet")).not.toBeInTheDocument();
+});
+
+test("an extraction error is shown with its code", async () => {
+  responses["/api/graph?level=1"] = {
+    status: 422,
+    error: "TERRAFORM_PARSE_ERROR",
+    message: "infra/broken.tf: unexpected end of file",
+  };
+  render(<App />);
+  expect(await screen.findByText("TERRAFORM_PARSE_ERROR")).toBeInTheDocument();
+  expect(screen.getByText("infra/broken.tf: unexpected end of file")).toBeInTheDocument();
 });

@@ -8,10 +8,19 @@ export type ConceptNode = {
 export type ConceptRelation = { kind: "link"; source: string; target: string; props: Record<string, unknown> };
 export type Graph = { level: number; nodes: ConceptNode[]; relations: ConceptRelation[] };
 export type ProjectConfig = { repo: string; provider: string; region: string };
+export type ApiError = { error: string; message: string };
+
+export class ApiFailure extends Error {
+  constructor(public readonly body: ApiError) {
+    super(body.message);
+  }
+}
 
 async function get<T>(url: string): Promise<T> {
   const r = await fetch(url);
-  return (await r.json()) as T;
+  const body = await r.json();
+  if (!r.ok) throw new ApiFailure(body as ApiError);
+  return body as T;
 }
 
 export const fetchConfig = () => get<ProjectConfig>("/api/config");

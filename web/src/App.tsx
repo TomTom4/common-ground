@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Background, BackgroundVariant, Controls, ReactFlow } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { Moon, Plus, Sun } from "lucide-react";
-import { fetchConfig, fetchGraph, type Graph, type ProjectConfig } from "@/api";
+import { AlertTriangle, Moon, Plus, Sun } from "lucide-react";
+import { ApiFailure, fetchConfig, fetchGraph, type ApiError, type Graph, type ProjectConfig } from "@/api";
+import { layout, nodeTypes } from "@/canvas";
 import { useTheme } from "@/theme";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -13,12 +14,17 @@ export default function App() {
   const { theme, toggle } = useTheme();
   const [config, setConfig] = useState<ProjectConfig | null>(null);
   const [graph, setGraph] = useState<Graph | null>(null);
+  const [error, setError] = useState<ApiError | null>(null);
   const level = 1;
 
   useEffect(() => {
     fetchConfig().then(setConfig);
-    fetchGraph(level).then(setGraph);
+    fetchGraph(level)
+      .then(setGraph)
+      .catch((e) => setError(e instanceof ApiFailure ? e.body : { error: "NETWORK", message: String(e) }));
   }, []);
+
+  const { nodes, edges } = useMemo(() => (graph ? layout(graph) : { nodes: [], edges: [] }), [graph]);
 
   const next = theme === "dark" ? "light" : "dark";
 
@@ -42,10 +48,20 @@ export default function App() {
       </header>
 
       <main className="relative flex-1">
-        <ReactFlow nodes={[]} edges={[]} fitView proOptions={{ hideAttribution: true }}>
+        <ReactFlow key={nodes.length} nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView fitViewOptions={{ maxZoom: 1, padding: 0.3 }} proOptions={{ hideAttribution: true }}>
           <Background variant={BackgroundVariant.Lines} gap={20} color="var(--grid)" />
           <Controls showInteractive={false} />
         </ReactFlow>
+
+        {error && (
+          <div role="alert" className="absolute left-1/2 top-4 flex -translate-x-1/2 items-start gap-3 rounded-[var(--radius)] border border-border bg-card px-4 py-3 shadow-sm">
+            <AlertTriangle className="mt-0.5 size-4 text-primary" />
+            <div className="text-sm">
+              <div className="font-mono font-semibold">{error.error}</div>
+              <div className="text-muted-foreground">{error.message}</div>
+            </div>
+          </div>
+        )}
 
         {graph && graph.nodes.length === 0 && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">

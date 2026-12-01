@@ -33,9 +33,18 @@ class ConfigError(Exception):
 
 
 @dataclass(frozen=True)
+class Paths:
+    """Where new code goes. Existing code is edited where it already lives."""
+
+    infra: str = "infra"
+    services: str = "services"
+
+
+@dataclass(frozen=True)
 class Config:
     provider: Provider
     region: str
+    paths: Paths = Paths()
 
 
 class Ask(Protocol):
@@ -64,16 +73,46 @@ def _from_raw(raw: dict[str, Any]) -> Config:
     if "provider" not in raw:
         raise ConfigError("PROVIDER_NOT_SET", "no provider set. Run `common-ground init`.")
     provider = _parse_provider(raw["provider"])
-    return Config(provider=provider, region=raw.get("region") or DEFAULT_REGION[provider])
+    return Config(
+        provider=provider,
+        region=raw.get("region") or DEFAULT_REGION[provider],
+        paths=_parse_paths(raw.get("paths", {})),
+    )
+
+
+def _parse_paths(table: dict[str, Any]) -> Paths:
+    allowed = set(vars(Paths()))
+    unknown = set(table) - allowed
+    if unknown:
+        raise ConfigError(
+            "INVALID_CONFIG",
+            f"unknown key(s) in [paths]: {', '.join(sorted(unknown))}; allowed: {', '.join(sorted(allowed))}",
+        )
+    return Paths(**table)
+
+
+def _check_inside(repo: Path, paths: Paths) -> None:
+    root = repo.resolve()
+    for name, value in vars(paths).items():
+        target = (root / value).resolve()
+        if Path(value).is_absolute() or not target.is_relative_to(root):
+            raise ConfigError("PATH_OUTSIDE_REPO", f"paths.{name} = {value!r} points outside the repo")
 
 
 def load(repo: Path) -> Config:
-    return _from_raw(_read_raw(repo))
+    config = _from_raw(_read_raw(repo))
+    _check_inside(repo, config.paths)
+    return config
 
 
 def _write(repo: Path, raw: dict[str, Any]) -> None:
-    lines = [f"{key} = {_toml_str(value)}" for key, value in raw.items()]
-    (repo / CONFIG_FILE).write_text("\n".join(lines) + "\n")
+    scalars = [f"{k} = {_toml_str(v)}" for k, v in raw.items() if not isinstance(v, dict)]
+    tables = [
+        f"\n[{k}]\n" + "\n".join(f"{kk} = {_toml_str(vv)}" for kk, vv in v.items())
+        for k, v in raw.items()
+        if isinstance(v, dict)
+    ]
+    (repo / CONFIG_FILE).write_text("\n".join(scalars + tables) + "\n")
 
 
 def _toml_str(value: str) -> str:

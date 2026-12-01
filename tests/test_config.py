@@ -91,3 +91,40 @@ class TestInit:
         ask = FakeAsk("azure", "gcp", "")
         assert init(tmp_path, ask).provider is Provider.GCP
         assert len(ask.questions) == 3
+
+
+class TestPaths:
+    def test_defaults(self, tmp_path):
+        write(tmp_path, 'provider = "gcp"\n')
+        paths = load(tmp_path).paths
+        assert (paths.infra, paths.services) == ("infra", "services")
+
+    def test_custom_paths(self, tmp_path):
+        write(tmp_path, 'provider = "gcp"\n\n[paths]\ninfra = "deploy/terraform"\nservices = "apps"\n')
+        paths = load(tmp_path).paths
+        assert (paths.infra, paths.services) == ("deploy/terraform", "apps")
+
+    def test_partial_paths_keep_other_default(self, tmp_path):
+        write(tmp_path, 'provider = "gcp"\n\n[paths]\nservices = "apps"\n')
+        assert load(tmp_path).paths.infra == "infra"
+
+    @pytest.mark.parametrize("bad", ["../elsewhere", "/etc", "infra/../../x"])
+    def test_paths_must_stay_inside_repo(self, tmp_path, bad):
+        write(tmp_path, f'provider = "gcp"\n\n[paths]\ninfra = "{bad}"\n')
+        with pytest.raises(ConfigError) as e:
+            load(tmp_path)
+        assert e.value.code == "PATH_OUTSIDE_REPO"
+
+    def test_init_keeps_paths_table(self, tmp_path):
+        write(tmp_path, '[paths]\ninfra = "tf"\n')
+        config = init(tmp_path, FakeAsk("aws", ""))
+        assert config.provider is Provider.AWS
+        assert config.paths.infra == "tf"
+        assert load(tmp_path).paths.infra == "tf"
+
+    def test_unknown_paths_key_is_a_typed_error(self, tmp_path):
+        write(tmp_path, 'provider = "gcp"\n\n[paths]\ninfr = "tf"\n')
+        with pytest.raises(ConfigError) as e:
+            load(tmp_path)
+        assert e.value.code == "INVALID_CONFIG"
+        assert "infr" in str(e.value) and "infra" in str(e.value)

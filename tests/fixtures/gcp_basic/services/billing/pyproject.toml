@@ -1,0 +1,4 @@
+[project]
+name = "billing"
+version = "0.1.0"
+dependencies = ["Django>=5.1", "psycopg"]
