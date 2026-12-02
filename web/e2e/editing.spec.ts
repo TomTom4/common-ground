@@ -80,6 +80,23 @@ test.describe("from an empty repo", () => {
     expect(existsSync(join(EDIT_EMPTY_REPO, "sites", "web", "package.json"))).toBe(true);
   });
 
+  test("add a cache, then drag from a service to it: Redis URL on the service", async ({ page }) => {
+    await page.goto(EDIT_EMPTY_URL);
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "New concept" });
+    await dialog.getByText("Cache", { exact: true }).click();
+    await dialog.getByLabel("Name").fill("sessions");
+    await dialog.getByRole("button", { name: "Create" }).click();
+    await expect(card(page, "sessions")).toContainText("Redis · small");
+
+    await dragLink(page, "api", "sessions");
+    await expect(page.locator(".edge-label").filter({ hasText: "SESSIONS_URL" })).toHaveCount(1);
+    const tf = terraform(EDIT_EMPTY_REPO);
+    expect(tf).toContain('resource "google_redis_instance" "sessions"');
+    expect(tf).toContain("SESSIONS_URL");
+    expect(tf).toContain("vpc_access {");
+  });
+
   test("use a third party from the service panel: env var from a vault secret", async ({ page }) => {
     await page.goto(EDIT_EMPTY_URL);
     await card(page, "api").click();

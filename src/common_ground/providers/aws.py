@@ -14,8 +14,8 @@ from typing import Any
 
 from common_ground.concepts import ConceptGraph, Kind, Node, Relation, RelationKind, SourceRef
 from common_ground.config import Config
-from common_ground.providers.common import (EnvVar, add_app_relations, config_keys, secret_env, secret_label,
-                                            site_config_local, url_env)
+from common_ground.providers.common import (EnvVar, add_app_relations, add_cache_links, config_keys, secret_env,
+                                            secret_label, site_config_local, url_env)
 from common_ground.stack import detect_framework, detect_site_framework, detect_ui
 from common_ground.terraform import Resource, block, unquote
 
@@ -27,6 +27,7 @@ BUCKET = "aws_s3_bucket"
 WEBSITE = "aws_s3_bucket_website_configuration"
 OBJECT = "aws_s3_object"
 SECRET = "aws_secretsmanager_secret"
+CACHE = "aws_elasticache_cluster"
 TF_PROVIDER = "aws"
 
 
@@ -108,6 +109,12 @@ def to_graph(resources: list[Resource], locals_: dict[str, tuple[Any, str]], rep
     configs = _add_sites(graph, resources, locals_, repo, config)
     secrets = {r.label: SourceRef(r.path, r.address) for r in resources if r.type == SECRET}
     envs = {r.label: _env_vars(r.label, by_key.get((TASK, r.label)), locals_) for r in services}
+    caches = {r.label: r for r in resources if r.type == CACHE}
+    for label, r in caches.items():
+        graph.add(Node.create(Kind.CACHE, label,
+                              {"engine": "redis", "size": _size(unquote(r.body.get("node_type", '""')))},
+                              [SourceRef(r.path, r.address)]))
+    add_cache_links(graph, envs, CACHE, set(caches))
     add_app_relations(graph, envs, configs, SERVICE, secrets)
     return graph
 
@@ -439,3 +446,42 @@ def remove_site(doc, name: str):
         if doc.has_block(("resource", rtype, label)):
             doc = doc.remove_block(("resource", rtype, label))
     return _remove_locals(doc, [site_config_local(name)])
+
+
+# ---- caches -------------------------------------------------------------------
+
+CACHE_NODE = {"small": "cache.t4g.small", "medium": "cache.m7g.large", "large": "cache.m7g.2xlarge"}
+
+
+def cache_file(name: str) -> str:
+    return f"{name}_cache.tf"
+
+
+def render_cache(name: str, size: str, region: str) -> str:
+    return f'''\
+# Redis cache (ElastiCache), reachable inside the VPC.
+resource "{CACHE}" "{name}" {{
+  cluster_id      = "{name}"
+  engine          = "redis"
+  node_type       = "{CACHE_NODE[size]}"
+  num_cache_nodes = 1
+}}
+'''
+
+
+def patch_cache_size(doc, name: str, size: str):
+    return doc.set_attribute(("resource", CACHE, name), "node_type", f'"{CACHE_NODE[size]}"')
+
+
+def patch_link_cache(doc, service: str, cache: str):
+    url = f'"redis://${{{CACHE}.{cache}.cache_nodes[0].address}}:6379"'
+    return doc.set_object_key(("locals",), env_local(service), url_env(cache), url)
+
+
+def patch_unlink_cache(doc, service: str, cache: str):
+    ref = f"{CACHE}.{cache}."
+    return doc.remove_object_keys(("locals",), env_local(service), lambda k, v: ref in v)
+
+
+def remove_cache(doc, name: str):
+    return doc.remove_block(("resource", CACHE, name))

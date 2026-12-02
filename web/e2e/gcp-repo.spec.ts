@@ -2,12 +2,13 @@ import { expect, test } from "@playwright/test";
 
 test("a GCP repo shows every concept, left to right, with tidy links", async ({ page }) => {
   await page.goto("http://127.0.0.1:4400/");
-  for (const text of ["orders", "billing", "main", "analytics", "web", "stripe", "sendgrid",
-    "FastAPI · public", "Django · internal", "Postgres · medium", "MySQL · small", "Static site · React", "serves UI"]) {
+  for (const text of ["orders", "billing", "main", "analytics", "web", "stripe", "sendgrid", "sessions",
+    "FastAPI · public", "Django · internal", "Postgres · medium", "MySQL · small", "Static site · React", "serves UI",
+    "Redis · small"]) {
     await expect(page.getByText(text, { exact: true })).toBeVisible();
   }
-  await expect(page.locator(".react-flow__edge")).toHaveCount(6);
-  for (const label of ["BILLING_URL", "ORDERS_URL", "STRIPE_API_KEY", "SENDGRID_URL"]) {
+  await expect(page.locator(".react-flow__edge")).toHaveCount(7);
+  for (const label of ["BILLING_URL", "ORDERS_URL", "STRIPE_API_KEY", "SENDGRID_URL", "SESSIONS_URL"]) {
     await expect(page.locator(".edge-label").filter({ hasText: label })).toHaveCount(1);
   }
   await expect(page.getByText("Nothing here yet")).toHaveCount(0);

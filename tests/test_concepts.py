@@ -33,6 +33,7 @@ class TestNodeIdentity:
         assert database("main").level == 1
         assert Node.create(Kind.STATIC_SITE, "web").level == 1
         assert Node.create(Kind.THIRD_PARTY, "stripe").level == 1
+        assert Node.create(Kind.CACHE, "sessions").level == 1
 
     def test_new_kinds_have_readable_ids(self):
         assert Node.create(Kind.STATIC_SITE, "web").id == "static_site:web"

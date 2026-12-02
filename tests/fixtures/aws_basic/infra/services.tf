@@ -36,6 +36,7 @@ locals {
   orders_env = {
     DB_CONNECTION = aws_db_instance.main.endpoint
     BILLING_URL   = "http://${aws_ecs_service.billing.name}.internal:8080" # calls billing
+    SESSIONS_URL  = "redis://${aws_elasticache_cluster.sessions.cache_nodes[0].address}:6379"
   }
 }
 

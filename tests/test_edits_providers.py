@@ -19,7 +19,7 @@ def shape(repo):
     # the image is cloud-specific (each cloud has its own placeholder): checked on its own below
     nodes = {n.id: {k: v for k, v in n.props.items() if k != "image"} for n in g.nodes_at(1)}
     links = {(r.source, r.target): r.props["access"] for n in g.nodes_at(1) for r in g.relations_from(n.id)
-             if r.kind == "link"}
+             if r.kind == "link" and r.target.startswith("database:")}
     return nodes, links
 
 
@@ -266,3 +266,72 @@ def test_invalid_image_is_refused(empty, bad):
     with pytest.raises(EditError) as e:
         apply(empty, AddService("orders", framework="fastapi", image=bad))
     assert e.value.code == "INVALID_VALUE"
+
+
+# ---- cache ---------------------------------------------------------------------------
+
+from common_ground.edits import AddCache, LinkCache, UnlinkCache  # noqa: E402
+
+
+def test_cache_scenario(empty):
+    apply(empty, AddService("api", framework="fastapi"))
+    apply(empty, AddCache("cache", size="small"))
+    assert extract(empty).get("cache:cache").props == {"engine": "redis", "size": "small"}
+    fmt_clean(empty)
+
+    apply(empty, LinkCache("api", "cache"))
+    assert relations(empty) == {("link", "service:api", "cache:cache"): {"env": ["CACHE_URL"]}}
+    fmt_clean(empty)
+
+    apply(empty, SetStack("cache:cache", {"size": "large"}))
+    assert extract(empty).get("cache:cache").props["size"] == "large"
+
+    with pytest.raises(EditError) as e:
+        apply(empty, Remove("cache:cache"))
+    assert e.value.code == "IN_USE"
+
+    apply(empty, UnlinkCache("api", "cache"))
+    apply(empty, Remove("cache:cache"))
+    apply(empty, Remove("service:api"))
+    assert ids(empty) == []
+    assert sorted(p.name for p in (empty / "infra").iterdir()) == ["providers.tf"]
+
+
+def test_two_caches_share_one_vpc_route_on_gcp(tmp_path):
+    (tmp_path / CONFIG_FILE).write_text('provider = "gcp"\n')
+    apply(tmp_path, AddService("api", framework="fastapi"))
+    for name in ("a", "b"):
+        apply(tmp_path, AddCache(name, size="small"))
+        apply(tmp_path, LinkCache("api", name))
+    text = (tmp_path / "infra" / "api.tf").read_text()
+    assert text.count("vpc_access {") == 1  # Cloud Run reaches Memorystore's private IP through the VPC
+
+
+@pytest.mark.parametrize("edit, code", [
+    (AddCache("c", size="huge"), "INVALID_VALUE"),
+    (LinkCache("api", "ghost"), "UNKNOWN_NODE"),
+    (UnlinkCache("api", "c"), "NOT_LINKED"),
+])
+def test_cache_refusals(empty, edit, code):
+    apply(empty, AddService("api", framework="fastapi"))
+    apply(empty, AddCache("c", size="small"))
+    with pytest.raises(EditError) as e:
+        apply(empty, edit)
+    assert e.value.code == code
+
+
+def test_linking_a_cache_twice_is_refused(empty):
+    apply(empty, AddService("api", framework="fastapi"))
+    apply(empty, AddCache("c", size="small"))
+    apply(empty, LinkCache("api", "c"))
+    with pytest.raises(EditError) as e:
+        apply(empty, LinkCache("api", "c"))
+    assert e.value.code == "ALREADY_EXISTS"
+
+
+@pytest.mark.parametrize("fixture", ["gcp_basic", "aws_basic"])
+def test_hand_written_cache_link_can_be_removed(fixture, tmp_path):
+    repo = tmp_path / "r"
+    shutil.copytree(FIXTURES / fixture, repo)
+    apply(repo, UnlinkCache("orders", "sessions"))
+    assert ("link", "service:orders", "cache:sessions") not in relations(repo)

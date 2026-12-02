@@ -29,13 +29,13 @@ export function zoneOf(c: ConceptNode, _graph?: Graph): number {
 }
 
 // Sites first, so they sit on top of the public services in the users column.
-const ORDER: Record<ConceptNode["kind"], number> = { static_site: 0, service: 1, database: 2, third_party: 3 };
+const ORDER: Record<ConceptNode["kind"], number> = { static_site: 0, service: 1, database: 2, cache: 3, third_party: 4 };
 
 const prefix = (id: string) => id.split(":")[1].toUpperCase().replaceAll("-", "_");
 
 /** What the link is made of in the code: the env var(s) carrying it. */
 export function edgeLabel(r: ConceptRelation): string {
-  if (r.kind === "link") return `${prefix(r.target)}_DB_* · ${r.props.access}`;
+  if (r.kind === "link" && r.props.access) return `${prefix(r.target)}_DB_* · ${r.props.access}`;
   const env = ((r.props.env as string[]) ?? []).join(", ");
   return r.kind === "use" && r.props.secret ? `🔒 ${env}` : env;
 }

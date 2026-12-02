@@ -16,6 +16,10 @@ resource "google_cloud_run_v2_service" "orders" {
         value = google_sql_database_instance.main.connection_name
       }
       env {
+        name  = "SESSIONS_URL"
+        value = "redis://${google_redis_instance.sessions.host}:${google_redis_instance.sessions.port}"
+      }
+      env {
         name  = "BILLING_URL" # calls billing
         value = google_cloud_run_v2_service.billing.uri
       }

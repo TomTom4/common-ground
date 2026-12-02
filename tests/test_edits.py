@@ -137,7 +137,7 @@ class TestAddService:
 def links(repo):
     g = extract(repo)
     return {(r.source, r.target): r.props["access"] for n in g.nodes_at(1) for r in g.relations_from(n.id)
-            if r.kind == "link"}
+            if r.kind == "link" and r.target.startswith("database:")}
 
 
 class TestLink:

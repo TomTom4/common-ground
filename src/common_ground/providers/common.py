@@ -94,8 +94,8 @@ def add_app_relations(
         sid = f"service:{service}"
         add_calls(sid, [(e.name, e.value) for e in envs if e.secret is None])
         for e in envs:
-            if e.name.startswith(db_prefixes) or _refs(e.value, service_type):
-                continue
+            if e.name.startswith(db_prefixes) or _refs(e.value, service_type) or "${" in e.value:
+                continue  # a DB link, a call, or a reference to some other resource: not a third party
             if e.secret is not None or _is_url_literal(e.value):
                 name = third_party_name(e.name)
                 if name:
@@ -129,3 +129,16 @@ def config_keys(content: str, service_type: str, locals_: dict | None = None) ->
     else:
         pairs = re.findall(r"(\w+)\s*=\s*(\"[^\"]*\"|[^,}\s]+)", content)
     return [(k, v) for k, v in pairs if _refs(v, service_type)]
+
+
+def add_cache_links(graph: ConceptGraph, envs_by_service: dict[str, list[EnvVar]], cache_type: str,
+                    caches: set[str]) -> None:
+    """An env var whose value references a cache links the service to it (props: env)."""
+    for service, envs in envs_by_service.items():
+        found: dict[str, set[str]] = defaultdict(set)
+        for e in envs:
+            for cache in _refs(e.value, cache_type):
+                if cache in caches:
+                    found[cache].add(e.name)
+        for cache, names in sorted(found.items()):
+            graph.link(Relation(RelationKind.LINK, f"service:{service}", f"cache:{cache}", {"env": sorted(names)}))

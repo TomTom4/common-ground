@@ -33,6 +33,9 @@ EDIT_OPS = {
     "uncall": edits.Uncall,
     "use_third_party": edits.UseThirdParty,
     "drop_third_party": edits.DropThirdParty,
+    "add_cache": edits.AddCache,
+    "link_cache": edits.LinkCache,
+    "unlink_cache": edits.UnlinkCache,
 }
 
 

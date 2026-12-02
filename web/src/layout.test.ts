@@ -43,6 +43,7 @@ describe("zones", () => {
     expect(zone("service:billing")).toBe(1); // serves UI, but internal: nobody reaches it
     expect(zone("database:main")).toBe(2);
     expect(zone("third_party:stripe")).toBe(2);
+    expect(zoneOf(node("cache", "sessions"))).toBe(2);
   });
 
   test("exposure alone decides: public is in users reach even behind a web app", () => {
@@ -74,6 +75,9 @@ describe("edge labels name the env vars", () => {
     ["third_party:stripe", "🔒 STRIPE_API_KEY"],
     ["third_party:sendgrid", "SENDGRID_URL"],
   ])("%s", (target, text) => expect(edgeLabel(to(target))).toBe(text));
+  test("a cache link names its env var", () => {
+    expect(edgeLabel(rel("link", "service:orders", "cache:sessions", { env: ["SESSIONS_URL"] }))).toBe("SESSIONS_URL");
+  });
 });
 
 test("a concept with no link still lands in its zone", async () => {

@@ -347,3 +347,63 @@ test("a service with its own image has no flag", async () => {
   const card = (await screen.findByText("orders")).closest("[role=button]") as HTMLElement;
   expect(within(card).queryByText("sample image")).not.toBeInTheDocument();
 });
+
+// --- cache ----------------------------------------------------------------------
+
+const CACHES = {
+  level: 1,
+  nodes: [
+    { id: "cache:sessions", kind: "cache", name: "sessions", props: { engine: "redis", size: "small" }, source_refs: [] },
+    { id: "cache:hot", kind: "cache", name: "hot", props: { engine: "redis", size: "medium" }, source_refs: [] },
+    { id: "service:orders", kind: "service", name: "orders", props: { framework: "fastapi", exposure: "public", min_instances: 1, max_instances: 3, image: "x/o:1" }, source_refs: [] },
+  ],
+  relations: [{ kind: "link", source: "service:orders", target: "cache:sessions", props: { env: ["SESSIONS_URL"] } }],
+};
+
+async function openCaches(name: string) {
+  graph = CACHES;
+  render(<App />);
+  const u = user();
+  await u.click(await screen.findByText(name));
+  return { u, panel: screen.getByRole("complementary", { name: `Edit ${name}` }) };
+}
+
+test("add a cache with its size", async () => {
+  render(<App />);
+  const { u, dialog } = await openAddDialog();
+  await u.click(within(dialog).getByRole("radio", { name: "Cache" }));
+  await u.type(within(dialog).getByLabelText("Name"), "sessions");
+  await u.selectOptions(within(dialog).getByLabelText("Size"), "medium");
+  await u.click(within(dialog).getByRole("button", { name: "Create" }));
+  expect(edits).toEqual([{ op: "add_cache", name: "sessions", size: "medium" }]);
+});
+
+test("a cache card shows its engine and size", async () => {
+  graph = CACHES;
+  render(<App />);
+  expect(await screen.findByText("Redis · small")).toBeInTheDocument();
+});
+
+test("a cache panel: engine read-only, size editable, who uses it", async () => {
+  const { u, panel } = await openCaches("sessions");
+  expect(within(panel).getByText("Redis")).toBeInTheDocument();
+  expect(within(within(panel).getByRole("list", { name: "Used by" })).getByText("orders")).toBeInTheDocument();
+  await u.selectOptions(within(panel).getByLabelText("Size"), "large");
+  await u.click(within(panel).getByRole("button", { name: "Save" }));
+  expect(edits).toEqual([{ op: "set_stack", node_id: "cache:sessions", props: { size: "large" } }]);
+});
+
+test("a service lists its caches; stop using one, link another", async () => {
+  const { u, panel } = await openCaches("orders");
+  const caches = within(panel).getByRole("list", { name: "Caches" });
+  expect(within(caches).getByText("SESSIONS_URL")).toBeInTheDocument();
+  await u.click(within(caches).getByRole("button", { name: "Stop using sessions" }));
+  await u.selectOptions(within(panel).getByLabelText("Link a cache"), "hot");
+  await u.click(within(panel).getByRole("button", { name: "Link cache" }));
+  expect(edits).toEqual([
+    { op: "unlink_cache", service: "orders", cache: "sessions" },
+    { op: "link_cache", service: "orders", cache: "hot" },
+  ]);
+  // a cache is not a database
+  expect(within(within(panel).getByRole("list", { name: "Databases" })).queryByText("sessions")).not.toBeInTheDocument();
+});

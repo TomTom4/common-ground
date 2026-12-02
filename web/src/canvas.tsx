@@ -10,6 +10,7 @@ const LABELS: Record<string, string> = {
   unknown: "?",
   postgres: "Postgres",
   mysql: "MySQL",
+  redis: "Redis",
   vanilla: "Vanilla",
   react: "React",
   vue: "Vue",
@@ -28,6 +29,8 @@ export function subtitle(c: ConceptNode): string {
       return `Static site · ${label(c.props.framework)}`;
     case "third_party":
       return "Third party · not managed";
+    case "cache":
+      return `${label(c.props.engine)} · ${c.props.size}`;
   }
 }
 
@@ -36,6 +39,7 @@ const KIND_STYLE: Record<ConceptNode["kind"], { card: string; dot: string }> = {
   database: { card: "rounded-full border-database/60 px-5", dot: "bg-database" },
   static_site: { card: "rounded-md border-site/70", dot: "bg-site" },
   third_party: { card: "rounded-md border-dashed border-ext", dot: "bg-ext" },
+  cache: { card: "rounded-md border-cache/60", dot: "bg-cache" },
 };
 
 export const dotClass = (kind: ConceptNode["kind"]) => KIND_STYLE[kind].dot;

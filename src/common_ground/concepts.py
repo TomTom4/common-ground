@@ -18,6 +18,7 @@ class Kind(StrEnum):
     DATABASE = "database"
     STATIC_SITE = "static_site"  # client-side app: static files in a bucket
     THIRD_PARTY = "third_party"  # outside service we call but don't run (Stripe, ...)
+    CACHE = "cache"  # in-memory key-value store (Redis)
 
 
 _LEVEL: dict[Kind, int] = {
@@ -25,11 +26,12 @@ _LEVEL: dict[Kind, int] = {
     Kind.DATABASE: 1,
     Kind.STATIC_SITE: 1,
     Kind.THIRD_PARTY: 1,
+    Kind.CACHE: 1,
 }
 
 
 class RelationKind(StrEnum):
-    LINK = "link"  # service -> database, props: access
+    LINK = "link"  # service -> database (props: access) or -> cache (props: env)
     CALL = "call"  # service or static site -> service, props: env (the vars holding its URL)
     USE = "use"  # service -> third party, props: env, secret (any of them from the vault)
 

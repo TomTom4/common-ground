@@ -1,6 +1,6 @@
 export type ConceptNode = {
   id: string;
-  kind: "service" | "database" | "static_site" | "third_party";
+  kind: "service" | "database" | "static_site" | "third_party" | "cache";
   name: string;
   props: Record<string, unknown>;
   source_refs: { path: string; address: string }[];
@@ -39,7 +39,10 @@ export type Edit =
   | { op: "call"; source: string; target: string }
   | { op: "uncall"; source: string; target: string }
   | { op: "use_third_party"; service: string; third_party: string }
-  | { op: "drop_third_party"; service: string; third_party: string };
+  | { op: "drop_third_party"; service: string; third_party: string }
+  | { op: "add_cache"; name: string; size: string }
+  | { op: "link_cache"; service: string; cache: string }
+  | { op: "unlink_cache"; service: string; cache: string };
 export type EditResult = { created: string[]; changed: string[]; deleted: string[]; notes: string[] };
 
 export async function postEdit(edit: Edit): Promise<EditResult> {

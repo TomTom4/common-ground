@@ -8,8 +8,8 @@ from pathlib import Path
 
 from common_ground.concepts import ConceptGraph, Kind, Node, Relation, RelationKind, SourceRef
 from common_ground.config import Config
-from common_ground.providers.common import (EnvVar, add_app_relations, config_keys, secret_env, secret_label,
-                                            site_config_local, url_env)
+from common_ground.providers.common import (EnvVar, add_app_relations, add_cache_links, config_keys, secret_env,
+                                            secret_label, site_config_local, url_env)
 from common_ground.stack import detect_framework, detect_site_framework, detect_ui
 from common_ground.terraform import Resource, block, unquote
 
@@ -18,6 +18,7 @@ DATABASE = "google_sql_database_instance"
 BUCKET = "google_storage_bucket"
 OBJECT = "google_storage_bucket_object"
 SECRET = "google_secret_manager_secret"
+CACHE = "google_redis_instance"
 TF_PROVIDER = "google"
 
 _INTERNAL_INGRESS = {"INGRESS_TRAFFIC_INTERNAL_ONLY", "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"}
@@ -130,10 +131,25 @@ def to_graph(resources: list[Resource], locals_: dict, repo: Path, config: Confi
         for name in sorted(_referenced_databases(r) & databases):
             access = _env(r).get(access_env(name), "rw")
             graph.link(Relation(RelationKind.LINK, f"service:{r.label}", f"database:{name}", {"access": access}))
+    envs = {r.label: _env_vars(r) for r in services}
+    _add_caches(graph, resources, envs)
     configs = _add_sites(graph, resources, locals_, repo, config)
     secrets = {r.label: SourceRef(r.path, r.address) for r in resources if r.type == SECRET}
-    add_app_relations(graph, {r.label: _env_vars(r) for r in services}, configs, SERVICE, secrets)
+    add_app_relations(graph, envs, configs, SERVICE, secrets)
     return graph
+
+
+def _cache_size(gb: float) -> str:
+    return "small" if gb <= 1 else "medium" if gb <= 5 else "large"
+
+
+def _add_caches(graph: ConceptGraph, resources: list[Resource], envs: dict[str, list[EnvVar]]) -> None:
+    caches = {r.label: r for r in resources if r.type == CACHE}
+    for label, r in caches.items():
+        graph.add(Node.create(Kind.CACHE, label,
+                              {"engine": "redis", "size": _cache_size(float(r.body.get("memory_size_gb", 1)))},
+                              [SourceRef(r.path, r.address)]))
+    add_cache_links(graph, envs, CACHE, set(caches))
 
 
 # ---- rendering (concept -> Terraform text) --------------------------------
@@ -378,3 +394,58 @@ def remove_site(doc, name: str):
     except Exception:
         return doc
     return doc.remove_empty_blocks(("locals",))
+
+
+# ---- caches -------------------------------------------------------------------
+
+CACHE_MEMORY_GB = {"small": 1, "medium": 5, "large": 20}
+
+
+def cache_file(name: str) -> str:
+    return f"{name}_cache.tf"
+
+
+def render_cache(name: str, size: str, region: str) -> str:
+    return f'''\
+# Redis cache (Memorystore). Private IP only: apps reach it through the VPC.
+resource "{CACHE}" "{name}" {{
+  name               = "{name}"
+  tier               = "BASIC"
+  memory_size_gb     = {CACHE_MEMORY_GB[size]}
+  region             = "{region}"
+  redis_version      = "REDIS_7_2"
+  authorized_network = "projects/${{var.project}}/global/networks/default"
+}}
+'''
+
+
+_VPC_ACCESS = """\
+# Direct VPC egress: reach private IPs such as Memorystore's.
+vpc_access {
+  network_interfaces {
+    network    = "default"
+    subnetwork = "default"
+  }
+  egress = "PRIVATE_RANGES_ONLY"
+}
+"""
+
+
+def patch_cache_size(doc, name: str, size: str):
+    return doc.set_attribute(("resource", CACHE, name), "memory_size_gb", str(CACHE_MEMORY_GB[size]))
+
+
+def patch_link_cache(doc, service: str, cache: str):
+    if not doc.has_block(_svc(service) + ("template", "vpc_access")):
+        doc = doc.append_child_block(_svc(service) + ("template",), _VPC_ACCESS)
+    url = f'"redis://${{{CACHE}.{cache}.host}}:${{{CACHE}.{cache}.port}}"'
+    return doc.append_child_block(_containers(service), render_env(url_env(cache), url))
+
+
+def patch_unlink_cache(doc, service: str, cache: str):
+    ref = f"{CACHE}.{cache}."
+    return doc.remove_child_blocks(_containers(service), "env", lambda t: ref in t)
+
+
+def remove_cache(doc, name: str):
+    return doc.remove_block(("resource", CACHE, name))

@@ -134,10 +134,11 @@ function ReadOnly({ label: text, value }: { label: string; value: string }) {
 
 // --- add dialog -------------------------------------------------------------
 
-type Kind = "service" | "database" | "static_site";
+type Kind = "service" | "database" | "static_site" | "cache";
 const KINDS: { kind: Kind; label: string }[] = [
   { kind: "service", label: "Service" },
   { kind: "database", label: "Database" },
+  { kind: "cache", label: "Cache" },
   { kind: "static_site", label: "Static site" },
 ];
 export const SITE_FRAMEWORKS = ["vanilla", "react", "vue"];
@@ -169,7 +170,9 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
         ? { op: "add_service", name, framework, exposure, min_instances: min, max_instances: max, ...(image ? { image } : {}) }
         : kind === "database"
           ? { op: "add_database", name, engine, size }
-          : { op: "add_static_site", name, framework: siteFramework };
+          : kind === "cache"
+            ? { op: "add_cache", name, size }
+            : { op: "add_static_site", name, framework: siteFramework };
     if (await run(edit)) onClose();
   };
 
@@ -187,13 +190,13 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
           New concept
         </h2>
 
-        <fieldset className="grid grid-cols-3 gap-1 rounded-md bg-muted p-1">
+        <fieldset className="grid grid-cols-4 gap-1 rounded-md bg-muted p-1">
           <legend className="sr-only">Kind</legend>
           {KINDS.map(({ kind: k, label: text }) => (
             <label
               key={k}
               className={cn(
-                "flex cursor-pointer items-center justify-center gap-2 rounded px-2 py-1.5 text-sm",
+                "flex cursor-pointer items-center justify-center gap-1.5 rounded px-1 py-1.5 text-sm whitespace-nowrap",
                 kind === k && "bg-card shadow-sm",
               )}
             >
@@ -211,7 +214,7 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
               autoFocus
               className={control}
               value={name}
-              placeholder={`ex: ${{ service: "orders", database: "main", static_site: "web" }[kind]}`}
+              placeholder={`ex: ${{ service: "orders", database: "main", static_site: "web", cache: "sessions" }[kind]}`}
               onChange={(e) => setName(e.target.value)}
             />
           )}
@@ -236,6 +239,12 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
             <Select label="Engine" value={engine} options={ENGINES} onChange={setEngine} />
             <Select label="Size" value={size} options={SIZES} onChange={setSize} />
           </div>
+        )}
+        {kind === "cache" && (
+          <>
+            <Select label="Size" value={size} options={SIZES} onChange={setSize} />
+            <p className="text-xs text-muted-foreground">Redis, reachable only from inside your network. Apps get its address as NAME_URL.</p>
+          </>
         )}
         {kind === "static_site" && (
           <>
@@ -269,6 +278,7 @@ const SETTABLE: Record<ConceptNode["kind"], string[]> = {
   database: ["size"],
   static_site: [],
   third_party: [],
+  cache: ["size"],
 };
 
 const KIND_NAME: Record<ConceptNode["kind"], string> = {
@@ -276,6 +286,7 @@ const KIND_NAME: Record<ConceptNode["kind"], string> = {
   database: "database",
   static_site: "static site",
   third_party: "third party",
+  cache: "cache",
 };
 
 type Run = (e: Edit) => Promise<boolean>;
@@ -336,6 +347,12 @@ export function ConceptPanel({ concept, graph, placeholderImage, onClose, onDone
             </>
           )}
           {kind === "static_site" && <ReadOnly label="Framework" value={label(concept.props.framework)} />}
+          {kind === "cache" && (
+            <>
+              <ReadOnly label="Engine" value={label(concept.props.engine)} />
+              <Select label="Size" value={String(draft.size)} options={SIZES} onChange={set("size")} />
+            </>
+          )}
           {SETTABLE[kind].length > 0 && (
             <Button
               className="self-start"
@@ -350,8 +367,9 @@ export function ConceptPanel({ concept, graph, placeholderImage, onClose, onDone
 
       {(kind === "service" || kind === "static_site") && <Calls source={concept} graph={graph} run={run} busy={busy} />}
       {kind === "service" && <Links service={concept} graph={graph} run={run} busy={busy} />}
+      {kind === "service" && <Caches service={concept} graph={graph} run={run} busy={busy} />}
       {kind === "service" && <ThirdParties service={concept} graph={graph} run={run} busy={busy} />}
-      {kind === "third_party" && <UsedBy concept={concept} graph={graph} />}
+      {(kind === "third_party" || kind === "cache") && <UsedBy concept={concept} graph={graph} />}
 
       <ErrorNote error={error} />
 
@@ -411,6 +429,50 @@ function Calls({ source, graph, run, busy }: { source: ConceptNode; graph: Graph
               if (await run({ op: "call", source: source.id, target })) setTarget("");
             }}>
             Call
+          </Button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function Caches({ service, graph, run, busy }: { service: ConceptNode; graph: Graph; run: Run; busy: boolean }) {
+  const links = graph.relations.filter((r) => r.kind === "link" && r.source === service.id && r.target.startsWith("cache:"));
+  const name = (id: string) => graph.nodes.find((n) => n.id === id)?.name ?? id;
+  const free = graph.nodes.filter((n) => n.kind === "cache" && !links.some((r) => r.target === n.id));
+  const [target, setTarget] = useState("");
+  return (
+    <section className="flex flex-col gap-3">
+      <Heading>Caches</Heading>
+      <ul aria-label="Caches" className="flex flex-col gap-2">
+        {links.length === 0 && <li className="text-sm text-muted-foreground">None yet</li>}
+        {links.map((r) => (
+          <li key={r.target} className="flex items-center gap-2">
+            <span className="size-2 rounded-full bg-cache" />
+            <span className="text-sm">{name(r.target)}</span>
+            <span className="flex-1 truncate font-mono text-[11px] text-muted-foreground">{envText(r.props)}</span>
+            <Button variant="ghost" size="icon" aria-label={`Stop using ${name(r.target)}`} disabled={busy}
+              onClick={() => run({ op: "unlink_cache", service: service.name, cache: name(r.target) })}>
+              <X />
+            </Button>
+          </li>
+        ))}
+      </ul>
+      {free.length > 0 && (
+        <div className="flex items-center gap-2">
+          <select aria-label="Link a cache" className={cn(control, "h-8 flex-1")} value={target} onChange={(e) => setTarget(e.target.value)}>
+            <option value="">Cache…</option>
+            {free.map((n) => (
+              <option key={n.id} value={n.name}>
+                {n.name}
+              </option>
+            ))}
+          </select>
+          <Button size="sm" variant="outline" aria-label="Link cache" disabled={busy || !target}
+            onClick={async () => {
+              if (await run({ op: "link_cache", service: service.name, cache: target })) setTarget("");
+            }}>
+            Link
           </Button>
         </div>
       )}
@@ -495,7 +557,7 @@ function SourceRefs({ concept }: { concept: ConceptNode }) {
 }
 
 function Links({ service, graph, run, busy }: { service: ConceptNode; graph: Graph; run: (e: Edit) => Promise<boolean>; busy: boolean }) {
-  const linked = graph.relations.filter((r) => r.kind === "link" && r.source === service.id);
+  const linked = graph.relations.filter((r) => r.kind === "link" && r.source === service.id && r.target.startsWith("database:"));
   const name = (id: string) => graph.nodes.find((n) => n.id === id)?.name ?? id;
   const free = graph.nodes.filter((n) => n.kind === "database" && !linked.some((r) => r.target === n.id));
   const [target, setTarget] = useState("");

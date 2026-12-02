@@ -115,14 +115,35 @@ class DropThirdParty:
     third_party: str
 
 
+@dataclass(frozen=True)
+class AddCache:
+    name: str
+    size: str = "small"
+    engine: str = "redis"
+
+
+@dataclass(frozen=True)
+class LinkCache:
+    """The service gets <CACHE>_URL (redis://host:port)."""
+
+    service: str
+    cache: str
+
+
+@dataclass(frozen=True)
+class UnlinkCache:
+    service: str
+    cache: str
+
+
 Edit = (AddDatabase | AddService | Link | Unlink | SetStack | Remove
-        | AddStaticSite | Call | Uncall | UseThirdParty | DropThirdParty)
+        | AddStaticSite | Call | Uncall | UseThirdParty | DropThirdParty | AddCache | LinkCache | UnlinkCache)
 
 # Changing these would mean rewriting app code or migrating data: not an infra edit.
 _IMMUTABLE = {Kind.SERVICE: {"framework"}, Kind.DATABASE: {"engine"},
-              Kind.STATIC_SITE: {"framework"}, Kind.THIRD_PARTY: set()}
+              Kind.STATIC_SITE: {"framework"}, Kind.THIRD_PARTY: set(), Kind.CACHE: {"engine"}}
 _SETTABLE = {Kind.SERVICE: {"exposure", "min_instances", "max_instances", "image"}, Kind.DATABASE: {"size"},
-             Kind.STATIC_SITE: set(), Kind.THIRD_PARTY: set()}
+             Kind.STATIC_SITE: set(), Kind.THIRD_PARTY: set(), Kind.CACHE: {"size"}}
 
 
 @dataclass
@@ -347,6 +368,9 @@ def _plan_set_stack(e: SetStack, graph: ConceptGraph, repo: Path, config: Config
             _check_image(props["image"])
             doc = prov.patch_image(doc, node.name, props["image"])
         doc = prov.patch_scaling(doc, node.name, e.props.get("min_instances"), e.props.get("max_instances"))
+    elif node.kind is Kind.CACHE:
+        _check_choice("size", props["size"], SIZES)
+        doc = prov.patch_cache_size(doc, node.name, props["size"])
     else:
         _check_choice("size", props["size"], SIZES)
         doc = prov.patch_size(doc, node.name, props["size"])
@@ -393,6 +417,8 @@ def _plan_remove(e: Remove, graph: ConceptGraph, repo: Path, config: Config) -> 
             if use.kind == RelationKind.USE and len(graph.relations_to(use.target)) == 1:
                 expected.remove(use.target)  # nobody else uses it: it disappears with its last user
                 notes.append(f"{use.target}: its vault secret is kept; remove it with the third party if unused")
+    elif node.kind is Kind.CACHE:
+        docs.set(rel, prov.remove_cache(docs.get(rel), node.name))
     elif node.kind is Kind.STATIC_SITE:
         docs.set(rel, prov.remove_site(docs.get(rel), node.name))
         if (repo / config.paths.sites / node.name).exists():
@@ -498,6 +524,51 @@ def _plan_drop(e: DropThirdParty, graph: ConceptGraph, repo: Path, config: Confi
     return _Plan(docs.writes(), expected)
 
 
+def _plan_add_cache(e: AddCache, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
+    _check_name(e.name)
+    _check_choice("size", e.size, SIZES)
+    _check_choice("engine", e.engine, ("redis",))
+    _check_new(graph, f"{Kind.CACHE}:{e.name}")
+    prov = _prov(config)
+    rel = f"{config.paths.infra}/{prov.cache_file(e.name)}"
+    _check_free(repo, rel)
+
+    writes: dict[str, str | None] = {}
+    _bootstrap(repo, config, writes)
+    writes[rel] = prov.render_cache(e.name, e.size, config.region)
+
+    expected = graph.copy()
+    expected.add(Node.create(Kind.CACHE, e.name, {"engine": e.engine, "size": e.size},
+                             [SourceRef(rel, f"{prov.CACHE}.{e.name}")]))
+    return _Plan(writes, expected)
+
+
+def _plan_link_cache(e: LinkCache, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
+    svc = _existing(graph, f"{Kind.SERVICE}:{e.service}")
+    cache = _existing(graph, f"{Kind.CACHE}:{e.cache}")
+    if _relation(graph, RelationKind.LINK, svc.id, cache.id):
+        raise EditError("ALREADY_EXISTS", f"{svc.id} already uses {cache.id}")
+    rel, doc = _doc(repo, svc)
+    doc = _prov(config).patch_link_cache(doc, svc.name, cache.name)
+
+    expected = graph.copy()
+    expected.link(Relation(RelationKind.LINK, svc.id, cache.id, {"env": [url_env(cache.name)]}))
+    return _Plan({rel: doc.text}, expected)
+
+
+def _plan_unlink_cache(e: UnlinkCache, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
+    svc = _existing(graph, f"{Kind.SERVICE}:{e.service}")
+    cache = _existing(graph, f"{Kind.CACHE}:{e.cache}")
+    if not _relation(graph, RelationKind.LINK, svc.id, cache.id):
+        raise EditError("NOT_LINKED", f"{svc.id} does not use {cache.id}")
+    rel, doc = _doc(repo, svc)
+    doc = _prov(config).patch_unlink_cache(doc, svc.name, cache.name)
+
+    expected = graph.copy()
+    expected.unlink(svc.id, cache.id)
+    return _Plan({rel: doc.text}, expected)
+
+
 _PLANNERS = {
     SetStack: _plan_set_stack,
     Remove: _plan_remove,
@@ -510,6 +581,9 @@ _PLANNERS = {
     Uncall: _plan_uncall,
     UseThirdParty: _plan_use,
     DropThirdParty: _plan_drop,
+    AddCache: _plan_add_cache,
+    LinkCache: _plan_link_cache,
+    UnlinkCache: _plan_unlink_cache,
 }
 
 

@@ -40,9 +40,13 @@ def test_gcp_basic_golden():
     expected.add(Node.create(Kind.THIRD_PARTY, "stripe", {},
                              [SourceRef("infra/secrets.tf", "google_secret_manager_secret.stripe_api_key")]))
     expected.add(Node.create(Kind.THIRD_PARTY, "sendgrid", {}, []))
+    expected.add(Node.create(Kind.CACHE, "sessions", {"engine": "redis", "size": "small"},
+                             [SourceRef("infra/cache.tf", "google_redis_instance.sessions")]))
     # env var reference and Cloud SQL volume both count as a link
     expected.link(Relation(RelationKind.LINK, "service:orders", "database:main", {"access": "rw"}))
     expected.link(Relation(RelationKind.LINK, "service:billing", "database:main", {"access": "rw"}))
+    # an env var referencing a cache links the app to it
+    expected.link(Relation(RelationKind.LINK, "service:orders", "cache:sessions", {"env": ["SESSIONS_URL"]}))
     # an env var holding another app's URL is a call; so is a key in a site's config.json
     expected.link(Relation(RelationKind.CALL, "service:orders", "service:billing", {"env": ["BILLING_URL"]}))
     expected.link(Relation(RelationKind.CALL, "static_site:web", "service:orders", {"env": ["ORDERS_URL"]}))
@@ -129,6 +133,15 @@ def test_aws_source_refs_point_at_ecs_rds_s3_and_secrets_manager():
     assert g.get("static_site:web").source_refs[0] == SourceRef("infra/web.tf", "aws_s3_bucket.web")
     assert g.get("third_party:stripe").source_refs[0] == SourceRef(
         "infra/secrets.tf", "aws_secretsmanager_secret.stripe_api_key")
+    assert g.get("cache:sessions").source_refs[0] == SourceRef("infra/cache.tf", "aws_elasticache_cluster.sessions")
+
+
+@pytest.mark.parametrize("gb, size", [(1, "small"), (5, "medium"), (20, "large")])
+def test_gcp_cache_size_comes_from_memory(repo, gb, size):
+    (repo / "infra").mkdir()
+    (repo / "infra" / "c.tf").write_text(
+        f'resource "google_redis_instance" "c" {{\n  memory_size_gb = {gb}\n  redis_version = "REDIS_7_2"\n}}\n')
+    assert extract(repo).get("cache:c").props == {"engine": "redis", "size": size}
 
 
 def test_a_bucket_without_website_is_not_a_static_site():
@@ -185,5 +198,5 @@ def test_aws_access_comes_from_the_env_local(tmp_path):
         "DB_CONNECTION = aws_db_instance.main.endpoint",
         'DB_CONNECTION = aws_db_instance.main.endpoint\n    MAIN_DB_ACCESS = "ro"'))
     g = extract(tmp_path / "r")
-    links = [r for r in g.relations_from("service:orders") if r.kind == "link"]
+    links = [r for r in g.relations_from("service:orders") if r.kind == "link" and r.target.startswith("database:")]
     assert links[0].props == {"access": "ro"}
