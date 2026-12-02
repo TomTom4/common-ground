@@ -35,13 +35,34 @@ const GRAPH: Graph = {
 };
 
 describe("zones", () => {
-  test("users reach: static sites and every public service; apps: internal services", () => {
-    const zone = (id: string) => zoneOf(GRAPH.nodes.find((n) => n.id === id)!);
+  test("users reach: static sites, and public services users hit directly; the rest are apps", () => {
+    const zone = (id: string) => zoneOf(GRAPH.nodes.find((n) => n.id === id)!, GRAPH);
     expect(zone("static_site:web")).toBe(0);
-    expect(zone("service:orders")).toBe(0); // public API: users can reach it directly
+    expect(zone("service:orders")).toBe(0); // public API nobody fronts: users hit it directly
+    expect(zone("service:api")).toBe(1); // internal
     expect(zone("service:billing")).toBe(1); // serves UI, but internal: nobody reaches it
     expect(zone("database:main")).toBe(2);
     expect(zone("third_party:stripe")).toBe(2);
+  });
+
+  test("a public service behind a web app is an app: users pass through the UI", () => {
+    const g: Graph = {
+      level: 1,
+      nodes: [
+        node("static_site", "web"),
+        node("service", "orders", { exposure: "public", ui: "none" }),
+        node("service", "shop", { exposure: "public", ui: "ssr" }),
+        node("service", "catalog", { exposure: "public", ui: "none" }),
+      ],
+      relations: [
+        rel("call", "static_site:web", "service:orders", { env: ["ORDERS_URL"] }),
+        rel("call", "service:shop", "service:catalog", { env: ["CATALOG_URL"] }),
+      ],
+    };
+    const zone = (id: string) => zoneOf(g.nodes.find((n) => n.id === id)!, g);
+    expect(zone("service:orders")).toBe(1); // behind the static site
+    expect(zone("service:shop")).toBe(0); // a server-rendered web app users hit
+    expect(zone("service:catalog")).toBe(1); // behind the server-rendered app
   });
 });
 
@@ -66,11 +87,11 @@ test("a concept with no link still lands in its zone", async () => {
   expect(x("service:api") + CARD.width).toBeLessThan(x("database:analytics"));
 });
 
-test("a site calling a public API: a straight drop down the users column", async () => {
+test("a public API calling another one users also hit: a straight drop down the users column", async () => {
   const g: Graph = {
     level: 1,
-    nodes: [node("static_site", "web"), node("service", "orders", { exposure: "public" })],
-    relations: [rel("call", "static_site:web", "service:orders", { env: ["ORDERS_URL"] })],
+    nodes: [node("service", "gateway", { exposure: "public" }), node("service", "orders", { exposure: "public" })],
+    relations: [rel("call", "service:gateway", "service:orders", { env: ["ORDERS_URL"] })],
   };
   const laid = await layoutGraph(g);
   const pts = laid.edges[0].data!.points;
@@ -83,16 +104,16 @@ test("calls inside the users column next to calls out of it (crashed ELK)", asyn
   const g: Graph = {
     level: 1,
     nodes: [
-      node("static_site", "web"),
-      node("static_site", "admin"),
-      node("service", "orders", { exposure: "public" }),
+      node("service", "gateway", { exposure: "public" }),
+      node("service", "middle", { exposure: "public" }),
+      node("service", "zeta", { exposure: "public" }),
       node("service", "billing", { exposure: "internal" }),
       node("third_party", "stripe"),
     ],
     relations: [
-      rel("call", "static_site:web", "service:orders", { env: ["ORDERS_URL"] }), // admin sits in between
-      rel("call", "static_site:admin", "service:orders", { env: ["ORDERS_URL"] }),
-      rel("call", "service:orders", "service:billing", { env: ["BILLING_URL"] }),
+      rel("call", "service:gateway", "service:zeta", { env: ["ZETA_URL"] }), // middle sits in between
+      rel("call", "service:middle", "service:zeta", { env: ["ZETA_URL"] }),
+      rel("call", "service:zeta", "service:billing", { env: ["BILLING_URL"] }),
       rel("use", "service:billing", "third_party:stripe", { env: ["STRIPE_API_KEY"], secret: true }),
     ],
   };
