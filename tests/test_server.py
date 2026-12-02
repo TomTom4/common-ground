@@ -149,3 +149,16 @@ class TestEditsApi:
             r = c.post("/api/edits", json=body)
             assert r.status_code == 422
             assert r.json()["error"] == "INVALID_EDIT"
+
+
+class TestCaching:
+    """A rebuilt UI must show up on reload: the page is never cached, hashed assets are."""
+
+    @pytest.mark.parametrize("path", ["/", "/some/deep/link"])
+    def test_index_is_never_cached(self, repo, static, path):
+        r = client(repo, static).get(path)
+        assert r.headers["cache-control"] == "no-cache"
+
+    def test_hashed_assets_are_cached_for_good(self, repo, static):
+        r = client(repo, static).get("/assets/app.js")
+        assert r.headers["cache-control"] == "public, max-age=31536000, immutable"

@@ -152,7 +152,11 @@ def create_app(
             )
         candidate = (static_root / path).resolve()
         if path and candidate.is_file() and candidate.is_relative_to(static_root):
-            return FileResponse(candidate)
-        return FileResponse(index)
+            # Vite puts a content hash in every name under assets/: a new build means new names.
+            hashed = path.startswith("assets/")
+            return FileResponse(candidate, headers={
+                "Cache-Control": "public, max-age=31536000, immutable" if hashed else "no-cache"})
+        # The page names the current assets, so it must always be fresh.
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
     return app
