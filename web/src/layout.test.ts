@@ -35,12 +35,11 @@ const GRAPH: Graph = {
 };
 
 describe("zones", () => {
-  test("users reach: what renders UI for a person; every other service is an app", () => {
+  test("users reach: static sites and every public service; apps: internal services", () => {
     const zone = (id: string) => zoneOf(GRAPH.nodes.find((n) => n.id === id)!);
     expect(zone("static_site:web")).toBe(0);
-    expect(zone("service:orders")).toBe(1); // public, but an API: browsers call it through the site
+    expect(zone("service:orders")).toBe(0); // public API: users can reach it directly
     expect(zone("service:billing")).toBe(1); // serves UI, but internal: nobody reaches it
-    expect(zoneOf(node("service", "shop", { exposure: "public", ui: "ssr" }))).toBe(0);
     expect(zone("database:main")).toBe(2);
     expect(zone("third_party:stripe")).toBe(2);
   });
@@ -67,6 +66,60 @@ test("a concept with no link still lands in its zone", async () => {
   expect(x("service:api") + CARD.width).toBeLessThan(x("database:analytics"));
 });
 
+test("a site calling a public API: a straight drop down the users column", async () => {
+  const g: Graph = {
+    level: 1,
+    nodes: [node("static_site", "web"), node("service", "orders", { exposure: "public" })],
+    relations: [rel("call", "static_site:web", "service:orders", { env: ["ORDERS_URL"] })],
+  };
+  const laid = await layoutGraph(g);
+  const pts = laid.edges[0].data!.points;
+  expect(pts).toHaveLength(2);
+  expect(pts[0].x).toBe(pts[1].x);
+  expect(pts[1].y).toBeGreaterThan(pts[0].y);
+});
+
+test("calls inside the users column next to calls out of it (crashed ELK)", async () => {
+  const g: Graph = {
+    level: 1,
+    nodes: [
+      node("static_site", "web"),
+      node("static_site", "admin"),
+      node("service", "orders", { exposure: "public" }),
+      node("service", "billing", { exposure: "internal" }),
+      node("third_party", "stripe"),
+    ],
+    relations: [
+      rel("call", "static_site:web", "service:orders", { env: ["ORDERS_URL"] }), // admin sits in between
+      rel("call", "static_site:admin", "service:orders", { env: ["ORDERS_URL"] }),
+      rel("call", "service:orders", "service:billing", { env: ["BILLING_URL"] }),
+      rel("use", "service:billing", "third_party:stripe", { env: ["STRIPE_API_KEY"], secret: true }),
+    ],
+  };
+  const laid = await layoutGraph(g);
+  expect(laid.edges).toHaveLength(4);
+  const cards = laid.nodes.filter((n) => n.type === "concept");
+  for (const e of laid.edges) {
+    const pts = e.data!.points;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [a, b] = [pts[i], pts[i + 1]];
+      expect(a.x === b.x || a.y === b.y).toBe(true);
+      for (const c of cards) {
+        if (c.id === e.source || c.id === e.target) continue;
+        const { x, y } = c.position;
+        const crosses = Math.max(a.x, b.x) > x && Math.min(a.x, b.x) < x + CARD.width &&
+          Math.max(a.y, b.y) > y && Math.min(a.y, b.y) < y + CARD.height;
+        expect(crosses, `${e.id} crosses ${c.id}`).toBe(false);
+      }
+    }
+    const l = e.data!.label!;
+    for (const c of cards) {
+      const { x, y } = c.position;
+      expect(l.x < x + CARD.width && l.x + l.width > x && l.y < y + CARD.height && l.y + l.height > y, `label of ${e.id} on ${c.id}`).toBe(false);
+    }
+  }
+});
+
 describe("layout", async () => {
   const laid = await layoutGraph(GRAPH);
   const box = (id: string) => laid.nodes.find((n) => n.id === id)!.position;
@@ -79,8 +132,8 @@ describe("layout", async () => {
   test("left to right: each zone starts right of the previous one", () => {
     const right = (ids: string[]) => Math.max(...ids.map((id) => box(id).x + CARD.width));
     const left = (ids: string[]) => Math.min(...ids.map((id) => box(id).x));
-    expect(right(["static_site:web"])).toBeLessThan(left(["service:orders", "service:billing", "service:api", "service:pricing"]));
-    expect(right(["service:orders", "service:billing", "service:api", "service:pricing"])).toBeLessThan(
+    expect(right(["static_site:web", "service:orders"])).toBeLessThan(left(["service:billing", "service:api", "service:pricing"]));
+    expect(right(["service:billing", "service:api", "service:pricing"])).toBeLessThan(
       left(["database:main", "database:analytics", "third_party:stripe", "third_party:sendgrid"]),
     );
   });
@@ -88,6 +141,11 @@ describe("layout", async () => {
   test("data and third parties share one column, linked or not", () => {
     const xs = ["database:main", "database:analytics", "third_party:stripe", "third_party:sendgrid"].map((id) => box(id).x);
     expect(new Set(xs).size).toBe(1);
+  });
+
+  test("users reach is one column: sites on top, public services under them", () => {
+    expect(box("service:orders").x).toBe(box("static_site:web").x);
+    expect(box("service:orders").y).toBeGreaterThan(box("static_site:web").y + CARD.height);
   });
 
   test("an app sits right of the app that calls it", () => {

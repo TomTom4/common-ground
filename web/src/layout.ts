@@ -20,13 +20,16 @@ export type ZoneData = { label: string; width: number; height: number };
 export type RoutedData = { points: Point[]; label?: LabelBox; relation: ConceptRelation };
 export type LaidOut = { nodes: Node<ConceptData | ZoneData>[]; edges: Edge<RoutedData>[] };
 
-/** Users reach = what renders UI for a person: static sites, and public services that serve HTML.
- *  Every other service is an app, public APIs included (browsers reach them through a UI). */
+/** Users reach = what a user can hit directly: static sites, and every public service
+ *  (one column, sites on top). Internal services are apps. */
 export function zoneOf(c: ConceptNode): number {
   if (c.kind === "static_site") return 0;
-  if (c.kind === "service") return c.props.exposure === "public" && c.props.ui === "ssr" ? 0 : 1;
+  if (c.kind === "service") return c.props.exposure === "public" ? 0 : 1;
   return 2;
 }
+
+// Sites first, so they sit on top of the public services in the users column.
+const ORDER: Record<ConceptNode["kind"], number> = { static_site: 0, service: 1, database: 2, third_party: 3 };
 
 const prefix = (id: string) => id.split(":")[1].toUpperCase().replaceAll("-", "_");
 
@@ -61,22 +64,28 @@ const OPTIONS: Record<string, string> = {
   "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
   "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",
   "elk.layered.crossingMinimization.strategy": "LAYER_SWEEP",
+  "elk.layered.crossingMinimization.forceNodeModelOrder": "true", // sites stay above public services
   "elk.padding": "[top=56,left=40,bottom=40,right=40]",
 };
 
 export async function layoutGraph(graph: Graph): Promise<LaidOut> {
   const byId = new Map(graph.nodes.map((n) => [n.id, n]));
   const relations = graph.relations.filter((r) => byId.has(r.source) && byId.has(r.target));
+  const ordered = [...graph.nodes].sort((a, b) => ORDER[a.kind] - ORDER[b.kind] || a.id.localeCompare(b.id));
+  // Calls inside the users column (site -> public API) are drawn by us, not ELK: it crashes on them.
+  const inUsersColumn = (r: ConceptRelation) => zoneOf(byId.get(r.source)!) === 0 && zoneOf(byId.get(r.target)!) === 0;
+  const routed = relations.filter((r) => !inUsersColumn(r));
   const root: ElkNode = {
     id: "root",
     layoutOptions: OPTIONS,
-    children: graph.nodes.map((n) => ({
+    children: ordered.map((n) => ({
       id: n.id,
       ...CARD,
       layoutOptions: {
         "elk.partitioning.partition": String(zoneOf(n)),
         "elk.portConstraints": "FIXED_SIDE",
-        // data & third parties form one final column, whatever links them
+        // users reach is the first column, data & third parties the last, whatever links them
+        ...(zoneOf(n) === 0 ? { "elk.layered.layering.layerConstraint": "FIRST" } : {}),
         ...(zoneOf(n) === 2 ? { "elk.layered.layering.layerConstraint": "LAST" } : {}),
       },
       ports: [
@@ -84,14 +93,9 @@ export async function layoutGraph(graph: Graph): Promise<LaidOut> {
         { id: `${n.id}>out`, layoutOptions: { "elk.port.side": "EAST" } },
       ],
     })),
-    edges: relations.map((r, i) => {
+    edges: routed.map((r, i) => {
       const text = edgeLabel(r);
-      return {
-        id: `e${i}`,
-        sources: [`${r.source}>out`],
-        targets: [`${r.target}>in`],
-        labels: [{ text, ...labelSize(text) }],
-      };
+      return { id: `e${i}`, sources: [`${r.source}>out`], targets: [`${r.target}>in`], labels: [{ text, ...labelSize(text) }] };
     }),
   };
   const out = await elk.layout(root);
@@ -104,25 +108,55 @@ export async function layoutGraph(graph: Graph): Promise<LaidOut> {
     data: { concept: byId.get(c.id)! },
   }));
 
-  const edges: Edge<RoutedData>[] = (out.edges ?? []).map((e: ElkExtendedEdge, i) => {
-    const r = relations[i];
+  const edge = (r: ConceptRelation, points: Point[], label?: LabelBox): Edge<RoutedData> => ({
+    id: `${r.kind}:${r.source}->${r.target}`,
+    source: r.source,
+    target: r.target,
+    type: "routed",
+    data: { points, relation: r, label },
+  });
+
+  const edges = (out.edges ?? []).map((e: ElkExtendedEdge, i) => {
     const s = e.sections?.[0];
-    const points = s ? [s.startPoint, ...(s.bendPoints ?? []), s.endPoint] : [];
     const l = e.labels?.[0];
-    return {
-      id: `${r.kind}:${r.source}->${r.target}`,
-      source: r.source,
-      target: r.target,
-      type: "routed",
-      data: {
-        points,
-        relation: r,
-        label: l ? { x: l.x ?? 0, y: l.y ?? 0, width: l.width ?? 0, height: l.height ?? 0, text: l.text ?? "" } : undefined,
-      },
-    };
+    return edge(
+      routed[i],
+      s ? [s.startPoint, ...(s.bendPoints ?? []), s.endPoint] : [],
+      l ? { x: l.x ?? 0, y: l.y ?? 0, width: l.width ?? 0, height: l.height ?? 0, text: l.text ?? "" } : undefined,
+    );
+  });
+
+  const pos = new Map(nodes.map((n) => [n.id, n.position]));
+  const columnLeft = Math.min(...nodes.filter((n) => zoneOf(byId.get(n.id)!) === 0).map((n) => n.position.x));
+  relations.filter(inUsersColumn).forEach((r, k) => {
+    const [from, to] = [pos.get(r.source)!, pos.get(r.target)!];
+    edges.push(edge(r, ...columnRoute(r, from, to, nodes, columnLeft - 10 - 8 * k)));
   });
 
   return { nodes: [...zoneNodes(nodes, graph), ...nodes], edges };
+}
+
+/**
+ * A call between two cards of the users column: a straight drop when nothing is in the
+ * way, otherwise down the empty gutter on the column's left (no other link arrives there).
+ */
+function columnRoute(r: ConceptRelation, from: Point, to: Point, cards: Node[], gutter: number): [Point[], LabelBox] {
+  const text = edgeLabel(r);
+  const size = labelSize(text);
+  const midX = from.x + CARD.width / 2;
+  const [top, bottom] = from.y < to.y ? [from.y + CARD.height, to.y] : [to.y + CARD.height, from.y];
+  const blocked = cards.some(
+    (c) => c.id !== r.source && c.id !== r.target && c.position.x < midX && c.position.x + CARD.width > midX &&
+      c.position.y < bottom && c.position.y + CARD.height > top,
+  );
+  if (!blocked && from.y < to.y) {
+    const a = { x: midX, y: from.y + CARD.height };
+    const b = { x: midX, y: to.y };
+    return [[a, b], { x: midX + 6, y: (a.y + b.y) / 2 - size.height / 2, ...size, text }];
+  }
+  const [y1, y2] = [from.y + CARD.height / 2, to.y + CARD.height / 2];
+  const points = [{ x: from.x, y: y1 }, { x: gutter, y: y1 }, { x: gutter, y: y2 }, { x: to.x, y: y2 }];
+  return [points, { x: gutter - 6 - size.width, y: (y1 + y2) / 2 - size.height / 2, ...size, text }];
 }
 
 /** One background panel per zone, spanning its cards' columns and the full height. */
