@@ -24,10 +24,10 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllGlobals());
 
-test("empty repo shows the empty state with a disabled add button", async () => {
+test("empty repo shows the empty state with an add button", async () => {
   render(<App />);
   expect(await screen.findByText("Nothing here yet")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /add a service or a database/i })).toBeDisabled();
+  expect(screen.getByRole("button", { name: /add a service or a database/i })).toBeEnabled();
 });
 
 test("top bar shows repo, level and provider from the config", async () => {

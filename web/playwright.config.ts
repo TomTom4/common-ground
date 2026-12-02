@@ -2,6 +2,13 @@ import { defineConfig } from "@playwright/test";
 
 const EMPTY = { port: 4399, repo: "test-results/e2e-repo" };
 const GCP = { port: 4400, repo: "test-results/e2e-gcp" };
+// Edited by editing.spec.ts: kept apart so the read-only specs never see its changes.
+const EDIT_EMPTY = { port: 4401, repo: "test-results/e2e-edit-empty" };
+const EDIT_GCP = { port: 4402, repo: "test-results/e2e-edit-gcp" };
+
+const emptyRepo = (repo: string) =>
+  `rm -rf ${repo} && mkdir -p ${repo} && printf 'provider = "gcp"\\n' > ${repo}/common-ground.toml`;
+const gcpRepo = (repo: string) => `rm -rf ${repo} && cp -R ../tests/fixtures/gcp_basic ${repo}`;
 
 const serve = (port: number, repo: string) =>
   `uv run --project .. common-ground open ${repo} --no-browser --port ${port}`;
@@ -12,17 +19,31 @@ export default defineConfig({
   webServer: [
     {
       // The real CLI, against a throwaway empty repo with a GCP config.
-      command: `rm -rf ${EMPTY.repo} && mkdir -p ${EMPTY.repo} && printf 'provider = "gcp"\\n' > ${EMPTY.repo}/common-ground.toml && ${serve(EMPTY.port, EMPTY.repo)}`,
+      command: `${emptyRepo(EMPTY.repo)} && ${serve(EMPTY.port, EMPTY.repo)}`,
       url: `http://127.0.0.1:${EMPTY.port}/api/config`,
       timeout: 30_000,
     },
     {
       // The real CLI, against a copy of the golden GCP fixture.
-      command: `rm -rf ${GCP.repo} && cp -R ../tests/fixtures/gcp_basic ${GCP.repo} && ${serve(GCP.port, GCP.repo)}`,
+      command: `${gcpRepo(GCP.repo)} && ${serve(GCP.port, GCP.repo)}`,
       url: `http://127.0.0.1:${GCP.port}/api/config`,
+      timeout: 30_000,
+    },
+    {
+      command: `${emptyRepo(EDIT_EMPTY.repo)} && ${serve(EDIT_EMPTY.port, EDIT_EMPTY.repo)}`,
+      url: `http://127.0.0.1:${EDIT_EMPTY.port}/api/config`,
+      timeout: 30_000,
+    },
+    {
+      command: `${gcpRepo(EDIT_GCP.repo)} && ${serve(EDIT_GCP.port, EDIT_GCP.repo)}`,
+      url: `http://127.0.0.1:${EDIT_GCP.port}/api/config`,
       timeout: 30_000,
     },
   ],
 });
 
 export const GCP_URL = `http://127.0.0.1:${GCP.port}`;
+export const EDIT_EMPTY_URL = `http://127.0.0.1:${EDIT_EMPTY.port}`;
+export const EDIT_EMPTY_REPO = EDIT_EMPTY.repo;
+export const EDIT_GCP_URL = `http://127.0.0.1:${EDIT_GCP.port}`;
+export const EDIT_GCP_REPO = EDIT_GCP.repo;

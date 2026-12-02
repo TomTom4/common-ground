@@ -17,4 +17,5 @@ uv tool install --editable . --reinstall   # rerun after adding a dependency to 
 uv run pytest                           # Python tests
 cd web && npm test && npx playwright test   # UI unit + browser tests
 cd web && npm run build                 # rebuild the UI into src/common_ground/static/
+./scripts/build.sh                      # release: UI + wheel in dist/, fails if the wheel has no UI
 ```

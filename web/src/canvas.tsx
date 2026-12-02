@@ -9,7 +9,7 @@ const LABELS: Record<string, string> = {
   postgres: "Postgres",
   mysql: "MySQL",
 };
-const label = (v: unknown) => LABELS[String(v)] ?? String(v);
+export const label = (v: unknown) => LABELS[String(v)] ?? String(v);
 
 export function subtitle(c: ConceptNode): string {
   return c.kind === "service"
@@ -17,26 +17,35 @@ export function subtitle(c: ConceptNode): string {
     : `${label(c.props.engine)} · ${c.props.size}`;
 }
 
-type Data = { concept: ConceptNode };
+type Data = { concept: ConceptNode; selected?: boolean; onSelect?: (id: string) => void };
+
+// Links go from a service (bottom handle) to a database (top handle).
+const handle = "!size-2.5 !border-2 !border-card";
 
 export function ConceptCard({ data }: NodeProps<Node<Data>>) {
   const c = data.concept;
   const isDb = c.kind === "database";
   return (
     <div
+      role="button"
+      tabIndex={0}
+      aria-pressed={data.selected}
+      onClick={() => data.onSelect?.(c.id)}
+      onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && data.onSelect?.(c.id)}
       className={cn(
-        "min-w-40 border bg-card px-3 py-2 shadow-sm",
+        "nopan min-w-40 cursor-pointer border bg-card px-3 py-2 shadow-sm hover:shadow-md",
         isDb ? "rounded-full border-database/60 px-5" : "rounded-[var(--radius)] border-service/60",
+        data.selected && "ring-2 ring-ring ring-offset-2 ring-offset-background",
       )}
       title={c.source_refs.map((r) => `${r.path} · ${r.address}`).join("\n")}
     >
-      <Handle type="target" position={Position.Top} className="!opacity-0" />
+      {isDb && <Handle type="target" position={Position.Top} className={cn(handle, "!bg-database")} />}
       <div className="flex items-center gap-2">
         <span className={cn("size-2 rounded-full", isDb ? "bg-database" : "bg-service")} />
         <span className="font-semibold">{c.name}</span>
       </div>
       <div className="mt-0.5 text-xs text-muted-foreground">{subtitle(c)}</div>
-      <Handle type="source" position={Position.Bottom} className="!opacity-0" />
+      {!isDb && <Handle type="source" position={Position.Bottom} className={cn(handle, "!bg-service")} title="Drag to a database to link" />}
     </div>
   );
 }
@@ -44,20 +53,25 @@ export function ConceptCard({ data }: NodeProps<Node<Data>>) {
 export const nodeTypes = { concept: ConceptCard };
 
 /** Services on top, databases below: links read top-down. */
-export function layout(graph: Graph): { nodes: Node<Data>[]; edges: Edge[] } {
+export function layout(
+  graph: Graph,
+  selected: string | null = null,
+  onSelect?: (id: string) => void,
+): { nodes: Node<Data>[]; edges: Edge[] } {
   const rows = { service: 0, database: 1 } as const;
   const counters = { service: 0, database: 0 };
   const nodes = graph.nodes.map((concept) => ({
     id: concept.id,
     type: "concept",
     position: { x: counters[concept.kind]++ * 240, y: rows[concept.kind] * 200 },
-    data: { concept },
+    data: { concept, selected: concept.id === selected, onSelect },
   }));
   const edges = graph.relations.map((r) => ({
     id: `${r.source}->${r.target}`,
     source: r.source,
     target: r.target,
     label: String(r.props.access ?? ""),
+    interactionWidth: 16,
     style: { stroke: "var(--muted-foreground)" },
     labelStyle: { fill: "var(--muted-foreground)", fontSize: 11 },
     labelBgStyle: { fill: "var(--background)" },

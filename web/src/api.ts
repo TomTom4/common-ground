@@ -25,3 +25,24 @@ async function get<T>(url: string): Promise<T> {
 
 export const fetchConfig = () => get<ProjectConfig>("/api/config");
 export const fetchGraph = (level: number) => get<Graph>(`/api/graph?level=${level}`);
+
+export type Edit =
+  | { op: "add_service"; name: string; framework: string; exposure: string; min_instances: number; max_instances: number }
+  | { op: "add_database"; name: string; engine: string; size: string }
+  // link/unlink take concept names ("orders"), the others take node ids ("service:orders")
+  | { op: "link"; service: string; database: string; access: string }
+  | { op: "unlink"; service: string; database: string }
+  | { op: "set_stack"; node_id: string; props: Record<string, unknown> }
+  | { op: "remove"; node_id: string };
+export type EditResult = { created: string[]; changed: string[]; deleted: string[]; notes: string[] };
+
+export async function postEdit(edit: Edit): Promise<EditResult> {
+  const r = await fetch("/api/edits", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(edit),
+  });
+  const body = await r.json();
+  if (!r.ok) throw new ApiFailure(body as ApiError);
+  return body as EditResult;
+}

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Background, BackgroundVariant, Controls, ReactFlow } from "@xyflow/react";
+import { Background, BackgroundVariant, Controls, ReactFlow, type Connection } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { AlertTriangle, Moon, Plus, Sun } from "lucide-react";
+import { AlertTriangle, Moon, Plus, Sun, X } from "lucide-react";
 import { ApiFailure, fetchConfig, fetchGraph, type ApiError, type Graph, type ProjectConfig } from "@/api";
 import { layout, nodeTypes } from "@/canvas";
+import { AddDialog, ConceptPanel, useEdit } from "@/editor";
 import { useGraphEvents } from "@/events";
 import { useTheme } from "@/theme";
 import { Button } from "@/components/ui/button";
@@ -16,6 +17,8 @@ export default function App() {
   const [config, setConfig] = useState<ProjectConfig | null>(null);
   const [graph, setGraph] = useState<Graph | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
   const level = 1;
 
   const loadGraph = useCallback(() => {
@@ -34,7 +37,15 @@ export default function App() {
 
   useGraphEvents(loadGraph);
 
-  const { nodes, edges } = useMemo(() => (graph ? layout(graph) : { nodes: [], edges: [] }), [graph]);
+  const canvasEdit = useEdit(loadGraph);
+  const { nodes, edges } = useMemo(() => (graph ? layout(graph, selected, setSelected) : { nodes: [], edges: [] }), [graph, selected]);
+  const concept = graph?.nodes.find((n) => n.id === selected) ?? null;
+  const nodeOf = (id: string | null) => graph?.nodes.find((n) => n.id === id);
+  const kindOf = (id: string | null) => nodeOf(id)?.kind;
+  const canLink = (c: Connection | { source: string | null; target: string | null }) =>
+    kindOf(c.source) === "service" && kindOf(c.target) === "database";
+  const closeAdd = useCallback(() => setAdding(false), []);
+  const shownError = error ?? canvasEdit.error;
 
   const next = theme === "dark" ? "light" : "dark";
 
@@ -45,6 +56,10 @@ export default function App() {
         <span className="text-sm text-muted-foreground">›</span>
         <span className="text-sm text-muted-foreground">{`Level ${level} · ${LEVEL_NAMES[level]}`}</span>
         <div className="ml-auto flex items-center gap-2">
+          <Button size="sm" onClick={() => setAdding(true)}>
+            <Plus />
+            Add
+          </Button>
           {config && (
             <Badge>
               <span className="size-2 rounded-full bg-primary" />
@@ -58,26 +73,52 @@ export default function App() {
       </header>
 
       <main className="relative flex-1">
-        <ReactFlow key={nodes.length} nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView fitViewOptions={{ maxZoom: 1, padding: 0.3 }} proOptions={{ hideAttribution: true }}>
+        <ReactFlow
+          key={nodes.length}
+          nodes={nodes}
+          edges={edges}
+          nodeTypes={nodeTypes}
+          nodesConnectable
+          nodesDraggable={false}
+          isValidConnection={canLink}
+          onConnect={(c) => canLink(c) && canvasEdit.run({ op: "link", service: nodeOf(c.source)!.name, database: nodeOf(c.target)!.name, access: "rw" })}
+          onEdgeClick={(_, e) => setSelected(e.source)}
+          onPaneClick={() => setSelected(null)}
+          fitView fitViewOptions={{ maxZoom: 1, padding: 0.3 }} proOptions={{ hideAttribution: true }}>
           <Background variant={BackgroundVariant.Lines} gap={20} color="var(--grid)" />
           <Controls showInteractive={false} />
         </ReactFlow>
 
-        {error && (
-          <div role="alert" className="absolute left-1/2 top-4 flex -translate-x-1/2 items-start gap-3 rounded-[var(--radius)] border border-border bg-card px-4 py-3 shadow-sm">
+        {shownError && (
+          <div role="alert" className="absolute left-1/2 top-4 z-10 flex -translate-x-1/2 items-start gap-3 rounded-[var(--radius)] border border-border bg-card px-4 py-3 shadow-sm">
             <AlertTriangle className="mt-0.5 size-4 text-primary" />
             <div className="text-sm">
-              <div className="font-mono font-semibold">{error.error}</div>
-              <div className="text-muted-foreground">{error.message}</div>
+              <div className="font-mono font-semibold">{shownError.error}</div>
+              <div className="text-muted-foreground">{shownError.message}</div>
             </div>
+            {!error && (
+              <Button variant="ghost" size="icon" className="-mr-2 -mt-1" aria-label="Dismiss" onClick={canvasEdit.clearError}>
+                <X />
+              </Button>
+            )}
           </div>
+        )}
+
+        {concept && graph && (
+          <ConceptPanel
+            key={`${concept.id}:${JSON.stringify(concept.props)}`}
+            concept={concept}
+            graph={graph}
+            onClose={() => setSelected(null)}
+            onDone={loadGraph}
+          />
         )}
 
         {graph && graph.nodes.length === 0 && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
             <div className="pointer-events-auto flex flex-col items-center gap-4 rounded-2xl border-2 border-dashed border-border bg-card/80 px-10 py-8 backdrop-blur">
               <p className="text-sm text-muted-foreground">Nothing here yet</p>
-              <Button disabled title="Coming in step 5">
+              <Button onClick={() => setAdding(true)}>
                 <Plus />
                 Add a service or a database
               </Button>
@@ -86,9 +127,12 @@ export default function App() {
         )}
       </main>
 
+      {adding && <AddDialog onClose={closeAdd} onDone={loadGraph} />}
+
       <footer className="flex h-8 items-center gap-4 border-t border-border bg-card px-4 text-xs text-muted-foreground">
         <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-service" />service</span>
         <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-database" />database</span>
+        <span className="ml-auto">Click to edit · drag from a service to a database to link</span>
       </footer>
     </div>
   );

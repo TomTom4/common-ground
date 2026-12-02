@@ -5,7 +5,7 @@ test("open on an empty repo shows the empty level 1 editor", async ({ page }) =>
   await expect(page.getByText("e2e-repo")).toBeVisible();
   await expect(page.getByText("gcp · europe-west1")).toBeVisible();
   await expect(page.getByText("Nothing here yet")).toBeVisible();
-  await expect(page.getByRole("button", { name: /add a service or a database/i })).toBeDisabled();
+  await expect(page.getByRole("button", { name: /add a service or a database/i })).toBeEnabled();
 });
 
 test("theme toggle switches between Studio and Graphite", async ({ page }) => {

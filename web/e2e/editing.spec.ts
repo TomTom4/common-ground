@@ -1,0 +1,109 @@
+import { readdirSync, readFileSync, existsSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test, type Page } from "@playwright/test";
+import { EDIT_EMPTY_REPO, EDIT_EMPTY_URL, EDIT_GCP_REPO, EDIT_GCP_URL } from "../playwright.config";
+
+// Each test builds on the previous one's files: run them in order.
+test.describe.configure({ mode: "serial" });
+
+/** All Terraform in the repo's infra folder, as one string. */
+const terraform = (repo: string) => {
+  const dir = join(repo, "infra");
+  return existsSync(dir)
+    ? readdirSync(dir).filter((f) => f.endsWith(".tf")).map((f) => readFileSync(join(dir, f), "utf8")).join("\n")
+    : "";
+};
+
+const card = (page: Page, name: string) => page.locator(".react-flow__node").filter({ hasText: new RegExp(`^${name}`) });
+
+async function dragLink(page: Page, service: string, database: string) {
+  const from = await card(page, service).locator(".react-flow__handle.source").boundingBox();
+  const to = await card(page, database).locator(".react-flow__handle.target").boundingBox();
+  await page.mouse.move(from!.x + from!.width / 2, from!.y + from!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to!.x + to!.width / 2, to!.y + to!.height / 2, { steps: 15 });
+  await page.mouse.up();
+}
+
+test.describe("from an empty repo", () => {
+  test("add a database: it shows on the canvas and lands in a .tf file", async ({ page }) => {
+    await page.goto(EDIT_EMPTY_URL);
+    await page.getByRole("button", { name: /add a service or a database/i }).click();
+    const dialog = page.getByRole("dialog", { name: "New concept" });
+    await dialog.getByText("Database", { exact: true }).click();
+    await dialog.getByLabel("Name").fill("cache");
+    await dialog.getByLabel("Size").selectOption("small");
+    await dialog.getByRole("button", { name: "Create" }).click();
+
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByText("Postgres · small")).toBeVisible();
+    expect(terraform(EDIT_EMPTY_REPO)).toContain('resource "google_sql_database_instance" "cache"');
+    expect(existsSync(join(EDIT_EMPTY_REPO, "infra", "providers.tf"))).toBe(true);
+  });
+
+  test("add a service: Cloud Run in Terraform, FastAPI skeleton in services/", async ({ page }) => {
+    await page.goto(EDIT_EMPTY_URL);
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "New concept" });
+    await dialog.getByLabel("Name").fill("api");
+    await dialog.getByLabel("Exposure").selectOption("public");
+    await dialog.getByRole("button", { name: "Create" }).click();
+
+    await expect(page.getByText("FastAPI · public")).toBeVisible();
+    expect(terraform(EDIT_EMPTY_REPO)).toContain('resource "google_cloud_run_v2_service" "api"');
+    expect(existsSync(join(EDIT_EMPTY_REPO, "services", "api", "pyproject.toml"))).toBe(true);
+  });
+
+  test("drag from a service to a database links them", async ({ page }) => {
+    await page.goto(EDIT_EMPTY_URL);
+    await expect(card(page, "api")).toBeVisible();
+    await dragLink(page, "api", "cache");
+
+    await expect(page.locator(".react-flow__edge")).toHaveCount(1);
+    await expect(page.locator(".react-flow__edge-text")).toHaveText("rw");
+    expect(terraform(EDIT_EMPTY_REPO)).toContain("CACHE_DB_ACCESS");
+  });
+});
+
+test.describe("on an existing GCP repo", () => {
+  test("change a service's exposure from its panel", async ({ page }) => {
+    await page.goto(EDIT_GCP_URL);
+    await card(page, "orders").click();
+    const panel = page.getByRole("complementary", { name: "Edit orders" });
+    await panel.getByLabel("Exposure").selectOption("internal");
+    await panel.getByRole("button", { name: "Save" }).click();
+
+    await expect(card(page, "orders")).toContainText("FastAPI · internal");
+    expect(readFileSync(join(EDIT_GCP_REPO, "infra", "services.tf"), "utf8")).toMatch(/INGRESS_TRAFFIC_INTERNAL_ONLY/);
+  });
+
+  test("switch a link to read-only", async ({ page }) => {
+    await page.goto(EDIT_GCP_URL);
+    await card(page, "orders").click();
+    await page.getByLabel("Access to main").selectOption("ro");
+
+    await expect(page.locator(".react-flow__edge-text").filter({ hasText: "ro" })).toHaveCount(1);
+    expect(terraform(EDIT_GCP_REPO)).toMatch(/MAIN_DB_ACCESS[\s\S]*"ro"/);
+  });
+
+  test("a refused edit shows its code and changes nothing", async ({ page }) => {
+    await page.goto(EDIT_GCP_URL);
+    const before = terraform(EDIT_GCP_REPO);
+    await card(page, "main").click();
+    const panel = page.getByRole("complementary", { name: "Edit main" });
+    await panel.getByRole("button", { name: "Remove main" }).click();
+
+    await expect(panel.getByText("IN_USE")).toBeVisible();
+    expect(terraform(EDIT_GCP_REPO)).toBe(before);
+  });
+
+  test("remove a database nobody uses", async ({ page }) => {
+    await page.goto(EDIT_GCP_URL);
+    await card(page, "analytics").click();
+    await page.getByRole("button", { name: "Remove analytics" }).click();
+
+    await expect(card(page, "analytics")).toHaveCount(0);
+    await expect(page.getByRole("complementary")).toHaveCount(0);
+    expect(terraform(EDIT_GCP_REPO)).not.toContain('"analytics"');
+  });
+});
