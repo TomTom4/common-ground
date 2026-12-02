@@ -22,6 +22,7 @@ const GRAPH: Graph = {
     node("database", "analytics", { engine: "mysql", size: "small" }),
     node("third_party", "stripe"),
     node("third_party", "sendgrid"),
+    node("cache", "sessions", { engine: "redis", size: "small" }),
   ],
   relations: [
     rel("call", "static_site:web", "service:api", { env: ["API_URL"] }),
@@ -31,6 +32,7 @@ const GRAPH: Graph = {
     rel("link", "service:pricing", "database:main", { access: "rw" }),
     rel("use", "service:billing", "third_party:stripe", { env: ["STRIPE_API_KEY"], secret: true }),
     rel("use", "service:billing", "third_party:sendgrid", { env: ["SENDGRID_URL"], secret: false }),
+    rel("link", "service:orders", "cache:sessions", { env: ["SESSIONS_URL"] }),
   ],
 };
 
@@ -163,9 +165,18 @@ describe("layout", async () => {
     );
   });
 
-  test("data and third parties share one column, linked or not", () => {
+  test("databases and third parties share the last column, linked or not; third parties under", () => {
     const xs = ["database:main", "database:analytics", "third_party:stripe", "third_party:sendgrid"].map((id) => box(id).x);
     expect(new Set(xs).size).toBe(1);
+    const lowestDb = Math.max(box("database:main").y, box("database:analytics").y);
+    expect(box("third_party:stripe").y).toBeGreaterThan(lowestDb);
+    expect(box("third_party:sendgrid").y).toBeGreaterThan(lowestDb);
+  });
+
+  test("a cache is a bridge: its own column between the apps and the databases", () => {
+    const appsRight = Math.max(...["service:billing", "service:api", "service:pricing"].map((id) => box(id).x + CARD.width));
+    expect(box("cache:sessions").x).toBeGreaterThan(appsRight);
+    expect(box("cache:sessions").x + CARD.width).toBeLessThan(box("database:main").x);
   });
 
   test("users reach is one column: sites on top, public services under them", () => {

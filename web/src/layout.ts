@@ -28,6 +28,14 @@ export function zoneOf(c: ConceptNode, _graph?: Graph): number {
   return 2;
 }
 
+/** ELK column groups, left to right. Caches get their own, between the apps and the databases:
+ *  a cache is a bridge in front of the data. Third parties sit under the databases. */
+function partitionOf(c: ConceptNode, graph: Graph): number {
+  const zone = zoneOf(c, graph);
+  if (zone < 2) return zone;
+  return c.kind === "cache" ? 2 : 3;
+}
+
 // Sites first, so they sit on top of the public services in the users column.
 const ORDER: Record<ConceptNode["kind"], number> = { static_site: 0, service: 1, database: 2, cache: 3, third_party: 4 };
 
@@ -82,11 +90,11 @@ export async function layoutGraph(graph: Graph): Promise<LaidOut> {
       id: n.id,
       ...CARD,
       layoutOptions: {
-        "elk.partitioning.partition": String(zoneOf(n, graph)),
+        "elk.partitioning.partition": String(partitionOf(n, graph)),
         "elk.portConstraints": "FIXED_SIDE",
-        // users reach is the first column, data & third parties the last, whatever links them
+        // users reach is the first column; databases & third parties the last, whatever links them
         ...(zoneOf(n, graph) === 0 ? { "elk.layered.layering.layerConstraint": "FIRST" } : {}),
-        ...(zoneOf(n, graph) === 2 ? { "elk.layered.layering.layerConstraint": "LAST" } : {}),
+        ...(partitionOf(n, graph) === 3 ? { "elk.layered.layering.layerConstraint": "LAST" } : {}),
       },
       ports: [
         { id: `${n.id}>in`, layoutOptions: { "elk.port.side": "WEST" } },
