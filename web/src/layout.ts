@@ -20,18 +20,12 @@ export type ZoneData = { label: string; width: number; height: number };
 export type RoutedData = { points: Point[]; label?: LabelBox; relation: ConceptRelation };
 export type LaidOut = { nodes: Node<ConceptData | ZoneData>[]; edges: Edge<RoutedData>[] };
 
-const rendersUi = (c: ConceptNode | undefined) => c?.kind === "static_site" || c?.props.ui === "ssr";
-
-/** Users reach = what a user hits directly: static sites, and public services no web app
- *  fronts (one column, sites on top). A service behind a web app, or internal, is an app. */
-export function zoneOf(c: ConceptNode, graph?: Graph): number {
+/** Users reach = what is exposed to users: static sites, and public services (one column,
+ *  sites on top). Internal services are apps. Exposure alone decides. */
+export function zoneOf(c: ConceptNode, _graph?: Graph): number {
   if (c.kind === "static_site") return 0;
-  if (c.kind !== "service") return 2;
-  if (c.props.exposure !== "public") return 1;
-  const behindUi = graph?.relations.some(
-    (r) => r.kind === "call" && r.target === c.id && rendersUi(graph.nodes.find((n) => n.id === r.source)),
-  );
-  return behindUi ? 1 : 0;
+  if (c.kind === "service") return c.props.exposure === "public" ? 0 : 1;
+  return 2;
 }
 
 // Sites first, so they sit on top of the public services in the users column.

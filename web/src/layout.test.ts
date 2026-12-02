@@ -35,17 +35,17 @@ const GRAPH: Graph = {
 };
 
 describe("zones", () => {
-  test("users reach: static sites, and public services users hit directly; the rest are apps", () => {
+  test("users reach: static sites and public services; apps: internal services", () => {
     const zone = (id: string) => zoneOf(GRAPH.nodes.find((n) => n.id === id)!, GRAPH);
     expect(zone("static_site:web")).toBe(0);
-    expect(zone("service:orders")).toBe(0); // public API nobody fronts: users hit it directly
+    expect(zone("service:orders")).toBe(0); // public
     expect(zone("service:api")).toBe(1); // internal
     expect(zone("service:billing")).toBe(1); // serves UI, but internal: nobody reaches it
     expect(zone("database:main")).toBe(2);
     expect(zone("third_party:stripe")).toBe(2);
   });
 
-  test("a public service behind a web app is an app: users pass through the UI", () => {
+  test("exposure alone decides: public is in users reach even behind a web app", () => {
     const g: Graph = {
       level: 1,
       nodes: [
@@ -60,9 +60,9 @@ describe("zones", () => {
       ],
     };
     const zone = (id: string) => zoneOf(g.nodes.find((n) => n.id === id)!, g);
-    expect(zone("service:orders")).toBe(1); // behind the static site
-    expect(zone("service:shop")).toBe(0); // a server-rendered web app users hit
-    expect(zone("service:catalog")).toBe(1); // behind the server-rendered app
+    expect(zone("service:orders")).toBe(0);
+    expect(zone("service:shop")).toBe(0);
+    expect(zone("service:catalog")).toBe(0);
   });
 });
 
