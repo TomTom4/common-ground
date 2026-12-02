@@ -7,13 +7,14 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Callable
 
-from fastapi import Body, FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, Request as HttpRequest, Response, WebSocket, WebSocketDisconnect
 from watchfiles import awatch
 from fastapi.responses import FileResponse, JSONResponse
 
 from common_ground.concepts import ConceptGraph, Node, Relation
 from common_ground.config import CONFIG_FILE, ConfigError, load
 from common_ground import edits, providers
+from common_ground.agent_requests import RequestBoard, UnknownRequest
 from common_ground.extract import ExtractError, extract
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -69,6 +70,7 @@ def create_app(
 ) -> FastAPI:
     repo = repo.resolve()
     clients: set[WebSocket] = set()
+    board = RequestBoard()
 
     async def broadcast(message: dict[str, str]) -> None:
         for ws in list(clients):
@@ -133,6 +135,54 @@ def create_app(
         except edits.EditError as e:
             return JSONResponse({"error": e.code, "message": str(e)}, status_code=422)
         return {"created": result.created, "changed": result.changed, "deleted": result.deleted, "notes": result.notes}
+
+    # ---- requests for an agent: UI -> `common-ground poll` -> `common-ground reply` -> UI
+
+    @app.get("/api/requests")
+    def list_requests() -> dict[str, Any]:
+        return {"requests": [r.json() for r in board.all()], "agents_listening": board.listening}
+
+    @app.post("/api/requests")
+    async def ask(body: dict[str, Any] = Body(...)) -> Any:
+        text = str(body.get("text") or "").strip()
+        if not text:
+            return JSONResponse({"error": "INVALID_REQUEST", "message": "the request has no text"}, status_code=422)
+        node_id = body.get("node_id") or None
+        req = board.add(text, node_id)
+        await broadcast({"type": "requests_changed"})
+        return {"id": req.id}
+
+    @app.get("/api/requests/next")
+    async def next_request(http: HttpRequest, timeout: float = 25) -> Any:
+        await broadcast({"type": "requests_changed"})  # an agent is listening
+        req = await board.take(min(max(timeout, 0), 60), http.is_disconnected)
+        await broadcast({"type": "requests_changed"})
+        if req is None:
+            return Response(status_code=204)
+        out = req.json()
+        out["where"] = _where(req.node_id)
+        return out
+
+    def _where(node_id: str | None) -> list[str]:
+        if not node_id:
+            return []
+        try:
+            node = read_graph(repo).get(node_id)
+        except Exception:
+            return []
+        return [f"{r.path} ({r.address})" for r in node.source_refs]
+
+    @app.post("/api/requests/{request_id}/reply")
+    async def reply(request_id: str, body: dict[str, Any] = Body(...)) -> Any:
+        text = str(body.get("text") or "").strip()
+        if not text:
+            return JSONResponse({"error": "INVALID_REQUEST", "message": "the reply has no text"}, status_code=422)
+        try:
+            board.reply(request_id, text)
+        except UnknownRequest:
+            return JSONResponse({"error": "UNKNOWN_REQUEST", "message": f"no request {request_id}"}, status_code=404)
+        await broadcast({"type": "requests_changed"})
+        return {"status": "replied"}
 
     @app.get("/api/config")
     def config() -> dict[str, str]:
