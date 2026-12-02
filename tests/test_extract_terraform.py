@@ -27,14 +27,28 @@ def db(name, **props):
 def test_gcp_basic_golden():
     expected = ConceptGraph()
     expected.add(svc("orders", "services.tf", framework="fastapi", exposure="public",
-                     min_instances=1, max_instances=10))
+                     min_instances=1, max_instances=10, ui="none"))
+    # Django with a templates/ folder renders HTML itself
     expected.add(svc("billing", "services.tf", framework="django", exposure="internal",
-                     min_instances=0, max_instances=100))
+                     min_instances=0, max_instances=100, ui="ssr"))
     expected.add(db("main", engine="postgres", size="medium"))
     expected.add(db("analytics", engine="mysql", size="small"))
+    expected.add(Node.create(Kind.STATIC_SITE, "web", {"framework": "react"},
+                             [SourceRef("infra/web.tf", "google_storage_bucket.web")]))
+    expected.add(Node.create(Kind.THIRD_PARTY, "stripe", {},
+                             [SourceRef("infra/secrets.tf", "google_secret_manager_secret.stripe_api_key")]))
+    expected.add(Node.create(Kind.THIRD_PARTY, "sendgrid", {}, []))
     # env var reference and Cloud SQL volume both count as a link
     expected.link(Relation(RelationKind.LINK, "service:orders", "database:main", {"access": "rw"}))
     expected.link(Relation(RelationKind.LINK, "service:billing", "database:main", {"access": "rw"}))
+    # an env var holding another app's URL is a call; so is a key in a site's config.json
+    expected.link(Relation(RelationKind.CALL, "service:orders", "service:billing", {"env": ["BILLING_URL"]}))
+    expected.link(Relation(RelationKind.CALL, "static_site:web", "service:orders", {"env": ["ORDERS_URL"]}))
+    # third parties: a secret from the vault, or a plain https URL
+    expected.link(Relation(RelationKind.USE, "service:billing", "third_party:stripe",
+                           {"env": ["STRIPE_API_KEY"], "secret": True}))
+    expected.link(Relation(RelationKind.USE, "service:billing", "third_party:sendgrid",
+                           {"env": ["SENDGRID_URL"], "secret": False}))
 
     assert extract(FIXTURES / "gcp_basic") == expected
 
@@ -83,10 +97,14 @@ def test_invalid_hcl_is_a_typed_error_naming_the_file(repo):
 
 
 
+def _frozen(props):
+    return tuple(sorted((k, tuple(v) if isinstance(v, list) else v) for k, v in props.items()))
+
+
 def _shape(graph: ConceptGraph):
     """Concepts without code locations: what must be equal across clouds."""
-    nodes = {(n.id, tuple(sorted(n.props.items()))) for n in graph.nodes_at(1)}
-    links = {(r.source, r.target, tuple(sorted(r.props.items())))
+    nodes = {(n.id, _frozen(n.props)) for n in graph.nodes_at(1)}
+    links = {(r.kind, r.source, r.target, _frozen(r.props))
              for n in graph.nodes_at(1) for r in graph.relations_from(n.id)}
     return nodes, links
 
@@ -95,10 +113,56 @@ def test_aws_and_gcp_fixtures_give_the_same_concepts():
     assert _shape(extract(FIXTURES / "aws_basic")) == _shape(extract(FIXTURES / "gcp_basic"))
 
 
-def test_aws_source_refs_point_at_ecs_and_rds():
+def test_aws_source_refs_point_at_ecs_rds_s3_and_secrets_manager():
     g = extract(FIXTURES / "aws_basic")
     assert g.get("service:orders").source_refs[0] == SourceRef("infra/services.tf", "aws_ecs_service.orders")
     assert g.get("database:main").source_refs[0] == SourceRef("infra/database.tf", "aws_db_instance.main")
+    assert g.get("static_site:web").source_refs[0] == SourceRef("infra/web.tf", "aws_s3_bucket.web")
+    assert g.get("third_party:stripe").source_refs[0] == SourceRef(
+        "infra/secrets.tf", "aws_secretsmanager_secret.stripe_api_key")
+
+
+def test_a_bucket_without_website_is_not_a_static_site():
+    # the fixtures' "assets" bucket has no website config
+    for fixture in ("gcp_basic", "aws_basic"):
+        ids = {n.id for n in extract(FIXTURES / fixture).nodes_at(1)}
+        assert "static_site:assets" not in ids
+
+
+@pytest.mark.parametrize("env, name", [
+    ("STRIPE_API_KEY", "stripe"), ("SENDGRID_URL", "sendgrid"), ("GITHUB_TOKEN", "github"),
+    ("OPENAI_SECRET_KEY", "openai"), ("MAPBOX_ACCESS_TOKEN", "mapbox"), ("ALGOLIA_API_URL", "algolia"),
+    ("SLACK_WEBHOOK", "slack-webhook"),
+])
+def test_third_party_name_comes_from_the_env_var(env, name):
+    from common_ground.providers.common import third_party_name
+    assert third_party_name(env) == name
+
+
+def test_plain_values_that_are_not_urls_are_ignored(repo):
+    (repo / "infra").mkdir()
+    (repo / "infra" / "main.tf").write_text(
+        'resource "google_cloud_run_v2_service" "api" {\n  template {\n    containers {\n'
+        '      env {\n        name  = "LOG_LEVEL"\n        value = "debug"\n      }\n'
+        '    }\n  }\n}\n'
+    )
+    g = extract(repo)
+    assert [n.id for n in g.nodes_at(1)] == ["service:api"]
+
+
+def test_static_site_framework_comes_from_its_folder(tmp_path):
+    shutil.copytree(FIXTURES / "gcp_basic", tmp_path / "r")
+    site = tmp_path / "r" / "sites" / "web"
+    (site / "package.json").unlink()
+    (site / "index.html").write_text("<!doctype html>\n")
+    assert extract(tmp_path / "r").get("static_site:web").props["framework"] == "html"
+
+
+def test_fastapi_with_jinja2_serves_ui(tmp_path):
+    shutil.copytree(FIXTURES / "gcp_basic", tmp_path / "r")
+    (tmp_path / "r" / "services" / "orders" / "pyproject.toml").write_text(
+        '[project]\nname = "orders"\ndependencies = ["fastapi", "jinja2"]\n')
+    assert extract(tmp_path / "r").get("service:orders").props["ui"] == "ssr"
 
 
 def test_aws_access_comes_from_the_env_local(tmp_path):
@@ -108,4 +172,5 @@ def test_aws_access_comes_from_the_env_local(tmp_path):
         "DB_CONNECTION = aws_db_instance.main.endpoint",
         'DB_CONNECTION = aws_db_instance.main.endpoint\n    MAIN_DB_ACCESS = "ro"'))
     g = extract(tmp_path / "r")
-    assert g.relations_from("service:orders")[0].props == {"access": "ro"}
+    links = [r for r in g.relations_from("service:orders") if r.kind == "link"]
+    assert links[0].props == {"access": "ro"}

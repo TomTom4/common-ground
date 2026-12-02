@@ -215,9 +215,11 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
 
 // --- side panel -------------------------------------------------------------
 
-const SETTABLE: Record<Kind, string[]> = {
+const SETTABLE: Record<ConceptNode["kind"], string[]> = {
   service: ["exposure", "min_instances", "max_instances"],
   database: ["size"],
+  static_site: [],
+  third_party: [],
 };
 
 export function ConceptPanel({ concept, graph, onClose, onDone }: { concept: ConceptNode; graph: Graph; onClose: () => void; onDone: () => void }) {

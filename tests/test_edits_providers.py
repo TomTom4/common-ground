@@ -17,7 +17,8 @@ HAS_TERRAFORM = shutil.which("terraform") is not None
 def shape(repo):
     g = extract(repo)
     nodes = {n.id: dict(n.props) for n in g.nodes_at(1)}
-    links = {(r.source, r.target): r.props["access"] for n in g.nodes_at(1) for r in g.relations_from(n.id)}
+    links = {(r.source, r.target): r.props["access"] for n in g.nodes_at(1) for r in g.relations_from(n.id)
+             if r.kind == "link"}
     return nodes, links
 
 
@@ -35,7 +36,7 @@ def fmt_clean(repo: Path) -> None:
 
 
 def test_full_scenario(empty):
-    svc = {"framework": "fastapi", "exposure": "public", "min_instances": 0, "max_instances": 3}
+    svc = {"framework": "fastapi", "exposure": "public", "min_instances": 0, "max_instances": 3, "ui": "none"}
     db = {"engine": "postgres", "size": "small"}
 
     apply(empty, AddService("orders", framework="fastapi", exposure="public"))

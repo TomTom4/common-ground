@@ -15,6 +15,10 @@ resource "google_cloud_run_v2_service" "orders" {
         name  = "DB_CONNECTION"
         value = google_sql_database_instance.main.connection_name
       }
+      env {
+        name  = "BILLING_URL" # calls billing
+        value = google_cloud_run_v2_service.billing.uri
+      }
     }
   }
 }
@@ -26,6 +30,19 @@ resource "google_cloud_run_v2_service" "billing" {
   template {
     containers {
       image = "europe-docker.pkg.dev/acme/billing:latest"
+      env {
+        name = "STRIPE_API_KEY"
+        value_source {
+          secret_key_ref {
+            secret  = google_secret_manager_secret.stripe_api_key.secret_id
+            version = "latest"
+          }
+        }
+      }
+      env {
+        name  = "SENDGRID_URL"
+        value = "https://api.sendgrid.com"
+      }
     }
     volumes {
       name = "cloudsql"

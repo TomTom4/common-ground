@@ -50,7 +50,7 @@ def _watch_filter(repo: Path) -> Callable[[Any, str], bool]:
     def relevant(_change: Any, path: str) -> bool:
         try:
             paths = load(repo).paths
-            dirs = [repo / paths.infra, repo / paths.services]
+            dirs = [repo / paths.infra, repo / paths.services, repo / paths.sites]
         except ConfigError:
             dirs = [repo / "infra", repo / "services"]
         p = Path(path).resolve()

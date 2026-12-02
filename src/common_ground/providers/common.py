@@ -1,0 +1,117 @@
+"""Cloud-neutral reading of what an app's env vars point at.
+
+Each provider turns its own Terraform into `EnvVar`s (per service) and
+`config.json` keys (per static site); this module decides what they mean:
+
+- the value references another app          -> CALL  (props: env)
+- the value comes from a vault secret        -> USE of a third party (secret)
+- the value is a plain http(s) URL literal   -> USE of a third party (no secret)
+- anything else (LOG_LEVEL = "debug", ...)   -> ignored
+
+Database env vars (`<DB>_DB_*`) are the provider's DB links and are skipped here.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from dataclasses import dataclass
+
+from common_ground.concepts import ConceptGraph, Kind, Node, Relation, RelationKind, SourceRef
+
+# Longest first: STRIPE_SECRET_KEY must lose "_SECRET_KEY", not just "_KEY".
+_SUFFIXES = ("_ACCESS_TOKEN", "_SECRET_KEY", "_API_TOKEN", "_API_KEY", "_API_URL",
+             "_TOKEN", "_SECRET", "_KEY", "_URL")
+
+
+def third_party_name(env: str) -> str:
+    for suffix in _SUFFIXES:
+        if env.endswith(suffix) and len(env) > len(suffix):
+            env = env[: -len(suffix)]
+            break
+    return env.lower().replace("_", "-")
+
+
+def env_prefix(name: str) -> str:
+    return name.upper().replace("-", "_")
+
+
+def url_env(app: str) -> str:
+    return f"{env_prefix(app)}_URL"
+
+
+def secret_env(third_party: str) -> str:
+    return f"{env_prefix(third_party)}_API_KEY"
+
+
+def secret_label(third_party: str) -> str:
+    return f"{third_party.replace('-', '_')}_api_key"
+
+
+@dataclass(frozen=True)
+class EnvVar:
+    name: str
+    value: str  # unquoted literal, or an expression such as "${aws_ecs_service.x.name}"
+    secret: str | None = None  # label of the vault secret it reads from, if any
+
+
+def _is_url_literal(value: str) -> bool:
+    return bool(re.match(r"^https?://", value)) and "${" not in value
+
+
+def _refs(text: str, rtype: str) -> list[str]:
+    return re.findall(rf"{re.escape(rtype)}\.([\w-]+)", text)
+
+
+def add_app_relations(
+    graph: ConceptGraph,
+    envs_by_service: dict[str, list[EnvVar]],
+    configs_by_site: dict[str, list[tuple[str, str]]],
+    service_type: str,
+    secrets: dict[str, SourceRef],
+) -> None:
+    """Add calls and third parties. `secrets`: vault secret label -> where it is declared."""
+    services = {n.name for n in graph.nodes_at(1) if n.kind is Kind.SERVICE}
+    databases = {n.name for n in graph.nodes_at(1) if n.kind is Kind.DATABASE}
+    db_prefixes = tuple(f"{env_prefix(d)}_DB_" for d in databases)
+
+    def add_calls(source_id: str, pairs: list[tuple[str, str]]) -> None:
+        calls: dict[str, set[str]] = defaultdict(set)
+        for env, value in pairs:
+            for target in _refs(value, service_type):
+                if target in services and f"service:{target}" != source_id:
+                    calls[target].add(env)
+        for target, envs in sorted(calls.items()):
+            graph.link(Relation(RelationKind.CALL, source_id, f"service:{target}", {"env": sorted(envs)}))
+
+    uses: dict[tuple[str, str], list[EnvVar]] = defaultdict(list)
+    for service, envs in envs_by_service.items():
+        sid = f"service:{service}"
+        add_calls(sid, [(e.name, e.value) for e in envs if e.secret is None])
+        for e in envs:
+            if e.name.startswith(db_prefixes) or _refs(e.value, service_type):
+                continue
+            if e.secret is not None or _is_url_literal(e.value):
+                name = third_party_name(e.name)
+                if name:
+                    uses[(sid, name)].append(e)
+
+    for site, pairs in configs_by_site.items():
+        add_calls(f"static_site:{site}", pairs)
+
+    refs: dict[str, set[SourceRef]] = defaultdict(set)
+    for (_, name), envs in uses.items():
+        refs[name] |= {secrets[e.secret] for e in envs if e.secret in secrets}
+    for name in sorted(refs):
+        graph.add(Node.create(Kind.THIRD_PARTY, name, {},
+                              sorted(refs[name], key=lambda r: (r.path, r.address))))
+    for (sid, name), envs in sorted(uses.items()):
+        graph.link(Relation(RelationKind.USE, sid, f"third_party:{name}",
+                            {"env": sorted({e.name for e in envs}),
+                             "secret": any(e.secret is not None for e in envs)}))
+
+
+def config_keys(content: str, service_type: str) -> list[tuple[str, str]]:
+    """`jsonencode({ ORDERS_URL = <expr>, ... })` -> [(key, expr)] for keys whose value references an app."""
+    return [(k, v) for k, v in re.findall(r"(\w+)\s*=\s*(\"[^\"]*\"|[^,}\s]+)", content)
+            if _refs(v, service_type)]

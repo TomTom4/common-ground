@@ -1,11 +1,11 @@
 export type ConceptNode = {
   id: string;
-  kind: "service" | "database";
+  kind: "service" | "database" | "static_site" | "third_party";
   name: string;
   props: Record<string, unknown>;
   source_refs: { path: string; address: string }[];
 };
-export type ConceptRelation = { kind: "link"; source: string; target: string; props: Record<string, unknown> };
+export type ConceptRelation = { kind: "link" | "call" | "use"; source: string; target: string; props: Record<string, unknown> };
 export type Graph = { level: number; nodes: ConceptNode[]; relations: ConceptRelation[] };
 export type ProjectConfig = { repo: string; provider: string; region: string };
 export type ApiError = { error: string; message: string };

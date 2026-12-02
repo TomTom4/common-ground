@@ -38,6 +38,7 @@ class Paths:
 
     infra: str = "infra"
     services: str = "services"
+    sites: str = "sites"
 
 
 @dataclass(frozen=True)

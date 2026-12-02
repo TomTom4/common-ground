@@ -89,7 +89,7 @@ class TestAddService:
         ]
         node = extract(empty).get("service:orders")
         assert node.props == {"framework": "fastapi", "exposure": "public",
-                              "min_instances": 0, "max_instances": 3}
+                              "min_instances": 0, "max_instances": 3, "ui": "none"}
 
     def test_generated_fastapi_app_answers_health(self, empty):
         import runpy
@@ -135,7 +135,8 @@ class TestAddService:
 
 def links(repo):
     g = extract(repo)
-    return {(r.source, r.target): r.props["access"] for n in g.nodes_at(1) for r in g.relations_from(n.id)}
+    return {(r.source, r.target): r.props["access"] for n in g.nodes_at(1) for r in g.relations_from(n.id)
+            if r.kind == "link"}
 
 
 class TestLink:

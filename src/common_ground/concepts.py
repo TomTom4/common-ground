@@ -16,16 +16,22 @@ from typing import Any, Iterable, Mapping
 class Kind(StrEnum):
     SERVICE = "service"
     DATABASE = "database"
+    STATIC_SITE = "static_site"  # client-side app: static files in a bucket
+    THIRD_PARTY = "third_party"  # outside service we call but don't run (Stripe, ...)
 
 
 _LEVEL: dict[Kind, int] = {
     Kind.SERVICE: 1,
     Kind.DATABASE: 1,
+    Kind.STATIC_SITE: 1,
+    Kind.THIRD_PARTY: 1,
 }
 
 
 class RelationKind(StrEnum):
-    LINK = "link"
+    LINK = "link"  # service -> database, props: access
+    CALL = "call"  # service or static site -> service, props: env (the vars holding its URL)
+    USE = "use"  # service -> third party, props: env, secret (any of them from the vault)
 
 
 class UnknownNode(KeyError):

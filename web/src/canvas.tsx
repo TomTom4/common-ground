@@ -12,9 +12,16 @@ const LABELS: Record<string, string> = {
 export const label = (v: unknown) => LABELS[String(v)] ?? String(v);
 
 export function subtitle(c: ConceptNode): string {
-  return c.kind === "service"
-    ? `${label(c.props.framework)} · ${c.props.exposure}`
-    : `${label(c.props.engine)} · ${c.props.size}`;
+  switch (c.kind) {
+    case "service":
+      return `${label(c.props.framework)} · ${c.props.exposure}`;
+    case "database":
+      return `${label(c.props.engine)} · ${c.props.size}`;
+    case "static_site":
+      return `Static site · ${label(c.props.framework)}`;
+    case "third_party":
+      return "Third party · not managed";
+  }
 }
 
 type Data = { concept: ConceptNode; selected?: boolean; onSelect?: (id: string) => void };
@@ -39,13 +46,13 @@ export function ConceptCard({ data }: NodeProps<Node<Data>>) {
       )}
       title={c.source_refs.map((r) => `${r.path} · ${r.address}`).join("\n")}
     >
-      {isDb && <Handle type="target" position={Position.Top} className={cn(handle, "!bg-database")} />}
+      {c.kind !== "static_site" && <Handle type="target" position={Position.Top} className={cn(handle, isDb ? "!bg-database" : "!bg-service")} />}
       <div className="flex items-center gap-2">
         <span className={cn("size-2 rounded-full", isDb ? "bg-database" : "bg-service")} />
         <span className="font-semibold">{c.name}</span>
       </div>
       <div className="mt-0.5 text-xs text-muted-foreground">{subtitle(c)}</div>
-      {!isDb && <Handle type="source" position={Position.Bottom} className={cn(handle, "!bg-service")} title="Drag to a database to link" />}
+      {(c.kind === "service" || c.kind === "static_site") && <Handle type="source" position={Position.Bottom} className={cn(handle, "!bg-service")} title="Drag to a database to link" />}
     </div>
   );
 }
@@ -58,8 +65,9 @@ export function layout(
   selected: string | null = null,
   onSelect?: (id: string) => void,
 ): { nodes: Node<Data>[]; edges: Edge[] } {
-  const rows = { service: 0, database: 1 } as const;
-  const counters = { service: 0, database: 0 };
+  // Stopgap until the left-to-right layout: one row per kind.
+  const rows = { static_site: 0, service: 1, database: 2, third_party: 3 } as const;
+  const counters = { static_site: 0, service: 0, database: 0, third_party: 0 };
   const nodes = graph.nodes.map((concept) => ({
     id: concept.id,
     type: "concept",
@@ -70,7 +78,7 @@ export function layout(
     id: `${r.source}->${r.target}`,
     source: r.source,
     target: r.target,
-    label: String(r.props.access ?? ""),
+    label: String(r.props.access ?? (r.props.env as string[] | undefined)?.join(", ") ?? ""),
     interactionWidth: 16,
     style: { stroke: "var(--muted-foreground)" },
     labelStyle: { fill: "var(--muted-foreground)", fontSize: 11 },

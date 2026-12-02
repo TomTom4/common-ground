@@ -14,18 +14,27 @@ from typing import Any
 
 from common_ground.concepts import ConceptGraph, Kind, Node, Relation, RelationKind, SourceRef
 from common_ground.config import Config
-from common_ground.stack import detect_framework
+from common_ground.providers.common import EnvVar, add_app_relations, config_keys
+from common_ground.stack import detect_framework, detect_site_framework, detect_ui
 from common_ground.terraform import Resource, block, unquote
 
 SERVICE = "aws_ecs_service"
 TASK = "aws_ecs_task_definition"
 SCALING = "aws_appautoscaling_target"
 DATABASE = "aws_db_instance"
+BUCKET = "aws_s3_bucket"
+WEBSITE = "aws_s3_bucket_website_configuration"
+OBJECT = "aws_s3_object"
+SECRET = "aws_secretsmanager_secret"
 TF_PROVIDER = "aws"
 
 
 def env_local(service: str) -> str:
     return f"{service.replace('-', '_')}_env"
+
+
+def secrets_local(service: str) -> str:
+    return f"{service.replace('-', '_')}_secrets"
 
 
 def env_prefix(database: str) -> str:
@@ -71,6 +80,7 @@ def to_graph(resources: list[Resource], locals_: dict[str, tuple[Any, str]], rep
                 "exposure": "public" if _truthy(net.get("assign_public_ip", False)) else "internal",
                 "min_instances": int(scaling.body.get("min_capacity", desired)) if scaling else desired,
                 "max_instances": int(scaling.body.get("max_capacity", desired)) if scaling else desired,
+                "ui": detect_ui(repo / config.paths.services / r.label),
             },
             [SourceRef(r.path, r.address)],
         ))
@@ -92,7 +102,55 @@ def to_graph(resources: list[Resource], locals_: dict[str, tuple[Any, str]], rep
         for name in sorted(refs & databases):
             access = unquote(env.get(access_env(name), '"rw"'))
             graph.link(Relation(RelationKind.LINK, f"service:{r.label}", f"database:{name}", {"access": access}))
+
+    configs = _add_sites(graph, resources, repo, config)
+    secrets = {r.label: SourceRef(r.path, r.address) for r in resources if r.type == SECRET}
+    envs = {r.label: _env_vars(r.label, by_key.get((TASK, r.label)), locals_) for r in services}
+    add_app_relations(graph, envs, configs, SERVICE, secrets)
     return graph
+
+
+def _secret_of(value: str) -> str | None:
+    m = re.search(rf"{SECRET}\.([\w-]+)", value)
+    return m.group(1) if m else None
+
+
+def _env_vars(service: str, task: Resource | None, locals_: dict[str, tuple[Any, str]]) -> list[EnvVar]:
+    out: list[EnvVar] = []
+    env = locals_.get(env_local(service), ({}, ""))[0]
+    for name, value in (env if isinstance(env, dict) else {}).items():
+        out.append(EnvVar(name, str(unquote(value))))
+    secrets = locals_.get(secrets_local(service), ({}, ""))[0]
+    for name, value in (secrets if isinstance(secrets, dict) else {}).items():
+        out.append(EnvVar(name, "", _secret_of(str(value)) or ""))
+    if task is not None:  # hand-written inline lists in container_definitions
+        text = str(task.body.get("container_definitions", ""))
+        for name, value in re.findall(r'\{\s*name\s*=\s*"(\w+)",\s*value\s*=\s*("[^"]*"|[^,}\s]+)\s*\}', text):
+            out.append(EnvVar(name, str(unquote(value))))
+        for name, value in re.findall(r'\{\s*name\s*=\s*"(\w+)",\s*valueFrom\s*=\s*("[^"]*"|[^,}\s]+)\s*\}', text):
+            out.append(EnvVar(name, "", _secret_of(value) or ""))
+    return out
+
+
+def _bucket_of(r: Resource) -> str | None:
+    m = re.search(rf"{BUCKET}\.([\w-]+)\.", str(r.body.get("bucket", "")))
+    return m.group(1) if m else None
+
+
+def _add_sites(graph: ConceptGraph, resources: list[Resource], repo: Path, config: Config) -> dict[str, list]:
+    buckets = {r.label: r for r in resources if r.type == BUCKET}
+    sites = sorted({b for r in resources if r.type == WEBSITE and (b := _bucket_of(r)) in buckets})
+    for label in sites:
+        r = buckets[label]
+        graph.add(Node.create(Kind.STATIC_SITE, label,
+                              {"framework": detect_site_framework(repo / config.paths.sites / label)},
+                              [SourceRef(r.path, r.address)]))
+    configs: dict[str, list] = {}
+    for r in resources:
+        site = _bucket_of(r) if r.type == OBJECT else None
+        if site in sites and unquote(r.body.get("key", '""')) == "config.json":
+            configs[site] = config_keys(str(r.body.get("content", "")), SERVICE)
+    return configs
 
 
 # ---- rendering (concept -> Terraform text) --------------------------------

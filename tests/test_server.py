@@ -94,8 +94,10 @@ class TestRealExtraction:
         body = TestClient(create_app(fixture, static_dir=static)).get("/api/graph").json()
         assert [n["id"] for n in body["nodes"]] == [
             "database:analytics", "database:main", "service:billing", "service:orders",
+            "static_site:web", "third_party:sendgrid", "third_party:stripe",
         ]
-        assert len(body["relations"]) == 2
+        kinds = sorted(r["kind"] for r in body["relations"])
+        assert kinds == ["call", "call", "link", "link", "use", "use"]
 
     def test_extraction_error_is_typed_json(self, repo, static):
         (repo / "infra").mkdir()

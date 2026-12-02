@@ -187,7 +187,8 @@ def _plan_add_service(e: AddService, graph: ConceptGraph, repo: Path, config: Co
     expected.add(Node.create(
         Kind.SERVICE, e.name,
         {"framework": e.framework, "exposure": e.exposure,
-         "min_instances": e.min_instances, "max_instances": e.max_instances},
+         "min_instances": e.min_instances, "max_instances": e.max_instances,
+         "ui": "none"},  # skeletons serve JSON only
         [SourceRef(rel, f"{prov.SERVICE}.{e.name}")],
     ))
     return _Plan(writes, expected, [f"{folder}: {e.framework} skeleton with GET /health"])

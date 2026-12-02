@@ -8,11 +8,15 @@ from pathlib import Path
 
 from common_ground.concepts import ConceptGraph, Kind, Node, Relation, RelationKind, SourceRef
 from common_ground.config import Config
-from common_ground.stack import detect_framework
+from common_ground.providers.common import EnvVar, add_app_relations, config_keys
+from common_ground.stack import detect_framework, detect_site_framework, detect_ui
 from common_ground.terraform import Resource, block, unquote
 
 SERVICE = "google_cloud_run_v2_service"
 DATABASE = "google_sql_database_instance"
+BUCKET = "google_storage_bucket"
+OBJECT = "google_storage_bucket_object"
+SECRET = "google_secret_manager_secret"
 TF_PROVIDER = "google"
 
 _INTERNAL_INGRESS = {"INGRESS_TRAFFIC_INTERNAL_ONLY", "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"}
@@ -31,6 +35,7 @@ def _service(r: Resource, repo: Path, config: Config) -> Node:
             "exposure": "internal" if ingress in _INTERNAL_INGRESS else "public",
             "min_instances": int(scaling.get("min_instance_count", _DEFAULT_MIN)),
             "max_instances": int(scaling.get("max_instance_count", _DEFAULT_MAX)),
+            "ui": detect_ui(repo / config.paths.services / r.label),
         },
         [SourceRef(r.path, r.address)],
     )
@@ -77,6 +82,38 @@ def _env(r: Resource) -> dict[str, str]:
     return out
 
 
+def _env_vars(r: Resource) -> list[EnvVar]:
+    out: list[EnvVar] = []
+    for containers in block(r.body, "template").get("containers", []):
+        for env in containers.get("env", []):
+            name = unquote(env.get("name", '""'))
+            if "value_source" in env:
+                secret = re.findall(rf"{SECRET}\.([\w-]+)", json.dumps(env["value_source"]))
+                out.append(EnvVar(name, "", secret[0] if secret else ""))
+            else:
+                out.append(EnvVar(name, str(unquote(env.get("value", '""')))))
+    return out
+
+
+def _bucket_of(r: Resource) -> str | None:
+    m = re.search(rf"{BUCKET}\.([\w-]+)\.", str(r.body.get("bucket", "")))
+    return m.group(1) if m else None
+
+
+def _add_sites(graph: ConceptGraph, resources: list[Resource], repo: Path, config: Config) -> dict[str, list]:
+    sites = {r.label: r for r in resources if r.type == BUCKET and "website" in r.body}
+    for label, r in sites.items():
+        graph.add(Node.create(Kind.STATIC_SITE, label,
+                              {"framework": detect_site_framework(repo / config.paths.sites / label)},
+                              [SourceRef(r.path, r.address)]))
+    configs: dict[str, list] = {}
+    for r in resources:
+        site = _bucket_of(r) if r.type == OBJECT else None
+        if site in sites and unquote(r.body.get("name", '""')) == "config.json":
+            configs[site] = config_keys(str(r.body.get("content", "")), SERVICE)
+    return configs
+
+
 def to_graph(resources: list[Resource], locals_: dict, repo: Path, config: Config) -> ConceptGraph:
     graph = ConceptGraph()
     services = [r for r in resources if r.type == SERVICE]
@@ -90,6 +127,9 @@ def to_graph(resources: list[Resource], locals_: dict, repo: Path, config: Confi
         for name in sorted(_referenced_databases(r) & databases):
             access = _env(r).get(access_env(name), "rw")
             graph.link(Relation(RelationKind.LINK, f"service:{r.label}", f"database:{name}", {"access": access}))
+    configs = _add_sites(graph, resources, repo, config)
+    secrets = {r.label: SourceRef(r.path, r.address) for r in resources if r.type == SECRET}
+    add_app_relations(graph, {r.label: _env_vars(r) for r in services}, configs, SERVICE, secrets)
     return graph
 
 

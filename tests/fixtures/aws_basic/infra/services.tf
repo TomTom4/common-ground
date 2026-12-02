@@ -35,6 +35,7 @@ resource "aws_appautoscaling_target" "orders" {
 locals {
   orders_env = {
     DB_CONNECTION = aws_db_instance.main.endpoint
+    BILLING_URL   = "http://${aws_ecs_service.billing.name}.internal:8080" # calls billing
   }
 }
 
@@ -52,7 +53,11 @@ resource "aws_ecs_task_definition" "billing" {
   container_definitions = jsonencode([{
     name  = "billing"
     image = "acme/billing:latest"
-    environment = [{ name = "DATABASE_HOST", value = aws_db_instance.main.address }]
+    environment = [
+      { name = "DATABASE_HOST", value = aws_db_instance.main.address },
+      { name = "SENDGRID_URL", value = "https://api.sendgrid.com" },
+    ]
+    secrets = [{ name = "STRIPE_API_KEY", valueFrom = aws_secretsmanager_secret.stripe_api_key.arn }]
   }])
 }
 
