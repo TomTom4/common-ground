@@ -48,6 +48,11 @@ def secret_label(third_party: str) -> str:
     return f"{third_party.replace('-', '_')}_api_key"
 
 
+def site_config_local(site: str) -> str:
+    """The local map a generated site's config.json is encoded from."""
+    return f"{site.replace('-', '_')}_config"
+
+
 @dataclass(frozen=True)
 class EnvVar:
     name: str
@@ -111,7 +116,16 @@ def add_app_relations(
                              "secret": any(e.secret is not None for e in envs)}))
 
 
-def config_keys(content: str, service_type: str) -> list[tuple[str, str]]:
-    """`jsonencode({ ORDERS_URL = <expr>, ... })` -> [(key, expr)] for keys whose value references an app."""
-    return [(k, v) for k, v in re.findall(r"(\w+)\s*=\s*(\"[^\"]*\"|[^,}\s]+)", content)
-            if _refs(v, service_type)]
+def config_keys(content: str, service_type: str, locals_: dict | None = None) -> list[tuple[str, str]]:
+    """config.json content -> [(key, expr)] for keys whose value references an app.
+
+    Content is either inline, `jsonencode({ ORDERS_URL = <expr> })`, or a local
+    map, `jsonencode(local.web_config)` (what Common Ground writes).
+    """
+    m = re.search(r"jsonencode\(local\.(\w+)\)", content)
+    if m and locals_ is not None:
+        value = locals_.get(m.group(1), ({}, ""))[0]
+        pairs = [(k, str(v)) for k, v in value.items()] if isinstance(value, dict) else []
+    else:
+        pairs = re.findall(r"(\w+)\s*=\s*(\"[^\"]*\"|[^,}\s]+)", content)
+    return [(k, v) for k, v in pairs if _refs(v, service_type)]

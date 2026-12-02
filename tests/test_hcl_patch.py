@@ -214,6 +214,16 @@ class TestObjectKeys:
         out = HclDocument(LOCALS).remove_object_keys(L, "orders_env", lambda k, v: '"orders"' in v).text
         assert "SERVICE_NAME" not in out
 
+    def test_first_key_opens_an_empty_object(self):
+        src = 'locals {\n  web_config = {}\n}\n'
+        out = HclDocument(src).set_object_key(L, "web_config", "API_URL", "x.uri").text
+        assert out == 'locals {\n  web_config = {\n    API_URL = x.uri\n  }\n}\n'
+
+    def test_removing_the_last_key_leaves_an_empty_object(self):
+        src = 'locals {\n  web_config = {\n    API_URL = x.uri\n  }\n}\n'
+        out = HclDocument(src).remove_object_keys(L, "web_config", lambda k, v: True).text
+        assert out == 'locals {\n  web_config = {}\n}\n'
+
     def test_second_locals_block_is_found(self):
         src = 'locals {\n  a = 1\n}\n\n' + LOCALS
         out = HclDocument(src).set_object_key(L, "orders_env", "X", "1").text

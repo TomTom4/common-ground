@@ -14,7 +14,8 @@ from typing import Any
 
 from common_ground.concepts import ConceptGraph, Kind, Node, Relation, RelationKind, SourceRef
 from common_ground.config import Config
-from common_ground.providers.common import EnvVar, add_app_relations, config_keys
+from common_ground.providers.common import (EnvVar, add_app_relations, config_keys, secret_env, secret_label,
+                                            site_config_local, url_env)
 from common_ground.stack import detect_framework, detect_site_framework, detect_ui
 from common_ground.terraform import Resource, block, unquote
 
@@ -103,7 +104,7 @@ def to_graph(resources: list[Resource], locals_: dict[str, tuple[Any, str]], rep
             access = unquote(env.get(access_env(name), '"rw"'))
             graph.link(Relation(RelationKind.LINK, f"service:{r.label}", f"database:{name}", {"access": access}))
 
-    configs = _add_sites(graph, resources, repo, config)
+    configs = _add_sites(graph, resources, locals_, repo, config)
     secrets = {r.label: SourceRef(r.path, r.address) for r in resources if r.type == SECRET}
     envs = {r.label: _env_vars(r.label, by_key.get((TASK, r.label)), locals_) for r in services}
     add_app_relations(graph, envs, configs, SERVICE, secrets)
@@ -137,7 +138,8 @@ def _bucket_of(r: Resource) -> str | None:
     return m.group(1) if m else None
 
 
-def _add_sites(graph: ConceptGraph, resources: list[Resource], repo: Path, config: Config) -> dict[str, list]:
+def _add_sites(graph: ConceptGraph, resources: list[Resource], locals_: dict,
+               repo: Path, config: Config) -> dict[str, list]:
     buckets = {r.label: r for r in resources if r.type == BUCKET}
     sites = sorted({b for r in resources if r.type == WEBSITE and (b := _bucket_of(r)) in buckets})
     for label in sites:
@@ -149,7 +151,7 @@ def _add_sites(graph: ConceptGraph, resources: list[Resource], repo: Path, confi
     for r in resources:
         site = _bucket_of(r) if r.type == OBJECT else None
         if site in sites and unquote(r.body.get("key", '""')) == "config.json":
-            configs[site] = config_keys(str(r.body.get("content", "")), SERVICE)
+            configs[site] = config_keys(str(r.body.get("content", "")), SERVICE, locals_)
     return configs
 
 
@@ -221,6 +223,7 @@ resource "{TASK}" "{name}" {{
     name        = "{name}"
     image       = "{PLACEHOLDER_IMAGE}"
     environment = [for k, v in local.{env_local(name)} : {{ name = k, value = v }}]
+    secrets     = [for k, v in local.{secrets_local(name)} : {{ name = k, valueFrom = v }}]
   }}])
 }}
 
@@ -236,6 +239,7 @@ locals {{
   {env_local(name)} = {{
     SERVICE_NAME = "{name}"
   }}
+  {secrets_local(name)} = {{}}
 }}
 '''
 
@@ -287,16 +291,136 @@ def patch_unlink(doc, service: str, database: str):
                                   lambda k, v: ref in v or k == access_env(database))
 
 
+def _remove_locals(doc, names: list[str]):
+    for local in names:
+        try:
+            doc = doc.remove_attribute(("locals",), local)
+        except Exception:
+            continue
+    return doc.remove_empty_blocks(("locals",))
+
+
 def remove_service(doc, name: str):
     for rtype in (SERVICE, TASK, SCALING):
         if doc.has_block(("resource", rtype, name)):
             doc = doc.remove_block(("resource", rtype, name))
-    try:
-        doc = doc.remove_attribute(("locals",), env_local(name))
-    except Exception:
-        return doc
-    return doc.remove_empty_blocks(("locals",))
+    return _remove_locals(doc, [env_local(name), secrets_local(name)])
 
 
 def remove_database(doc, name: str):
     return doc.remove_block(("resource", DATABASE, name))
+
+
+# ---- static sites, calls, third parties -------------------------------------
+
+PUBLIC_ACCESS = "aws_s3_bucket_public_access_block"
+POLICY = "aws_s3_bucket_policy"
+SITE_TYPES = (BUCKET, WEBSITE, PUBLIC_ACCESS, POLICY)
+
+
+def site_file(name: str) -> str:
+    return f"{name}_site.tf"
+
+
+def service_url(service: str) -> str:
+    # ECS has no URL of its own: services reach each other by name inside the VPC.
+    return f'"http://${{{SERVICE}.{service}.name}}.internal:8080"'
+
+
+def render_site(name: str, region: str) -> str:
+    local = site_config_local(name)
+    return f'''\
+# Static site: built files go in this bucket; the app reads config.json at startup.
+resource "{BUCKET}" "{name}" {{
+  bucket_prefix = "{name}-"
+}}
+
+resource "{WEBSITE}" "{name}" {{
+  bucket = {BUCKET}.{name}.id
+
+  index_document {{
+    suffix = "index.html"
+  }}
+}}
+
+resource "{PUBLIC_ACCESS}" "{name}" {{
+  bucket                  = {BUCKET}.{name}.id
+  block_public_acls       = false
+  block_public_policy     = false
+  ignore_public_acls      = false
+  restrict_public_buckets = false
+}}
+
+resource "{POLICY}" "{name}" {{
+  bucket     = {BUCKET}.{name}.id
+  depends_on = [{PUBLIC_ACCESS}.{name}]
+  policy = jsonencode({{
+    Version = "2012-10-17"
+    Statement = [{{
+      Effect    = "Allow"
+      Principal = "*"
+      Action    = "s3:GetObject"
+      Resource  = "${{{BUCKET}.{name}.arn}}/*"
+    }}]
+  }})
+}}
+
+resource "{OBJECT}" "{local}" {{
+  bucket  = {BUCKET}.{name}.id
+  key     = "config.json"
+  content = jsonencode(local.{local})
+}}
+
+locals {{
+  {local} = {{}}
+}}
+'''
+
+
+def render_secret(third_party: str) -> str:
+    return f'''\
+resource "{SECRET}" "{secret_label(third_party)}" {{
+  name = "{third_party}-api-key"
+}}
+'''
+
+
+def patch_call(doc, source_kind: str, source: str, target: str):
+    local = site_config_local(source) if source_kind == "static_site" else env_local(source)
+    return doc.set_object_key(("locals",), local, url_env(target), service_url(target))
+
+
+def patch_uncall(doc, source_kind: str, source: str, target: str):
+    local = site_config_local(source) if source_kind == "static_site" else env_local(source)
+    ref = f"{SERVICE}.{target}."
+    return doc.remove_object_keys(("locals",), local, lambda k, v: ref in v)
+
+
+def patch_use(doc, service: str, third_party: str):
+    return doc.set_object_key(("locals",), secrets_local(service), secret_env(third_party),
+                              f"{SECRET}.{secret_label(third_party)}.arn")
+
+
+def patch_drop(doc, service: str, env_names: list[str]):
+    found = False
+    for local in (env_local(service), secrets_local(service)):
+        try:
+            doc = doc.remove_object_keys(("locals",), local, lambda k, v: k in env_names)
+            found = True
+        except Exception:
+            continue
+    if not found:
+        from common_ground.hcl_patch import PatchError
+        raise PatchError(f"neither local.{env_local(service)} nor local.{secrets_local(service)} found")
+    return doc
+
+
+def remove_secret(doc, label: str):
+    return doc.remove_block(("resource", SECRET, label))
+
+
+def remove_site(doc, name: str):
+    for rtype, label in [(t, name) for t in SITE_TYPES] + [(OBJECT, site_config_local(name))]:
+        if doc.has_block(("resource", rtype, label)):
+            doc = doc.remove_block(("resource", rtype, label))
+    return _remove_locals(doc, [site_config_local(name)])

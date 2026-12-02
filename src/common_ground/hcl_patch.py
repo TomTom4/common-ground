@@ -249,8 +249,10 @@ class HclDocument:
             if name == key:
                 v = elem.children[-1]
                 return self._splice(v.meta.start_pos, v.meta.end_pos, value)
-        if not elems:
-            raise PatchError(f"{attr} is an empty object; can't infer its layout")
+        if not elems:  # `x = {}`: open it, one level deeper than the attribute
+            indent = self._indent_at(obj.meta.start_pos)
+            return self._splice(obj.meta.start_pos, obj.meta.end_pos,
+                                f"{{\n{indent}  {key} = {value}\n{indent}}}")
         widths = set()
         for _, elem in elems:
             k, v = elem.children[0], elem.children[-1]
@@ -293,7 +295,11 @@ class HclDocument:
                 start = self._line_start(elem.meta.start_pos)
                 end = text.index("\n", elem.meta.end_pos) + 1
                 text = text[:start] + text[end:]
-        return HclDocument(text)
+        out = HclDocument(text)
+        obj = out._object(path, attr)
+        if not out._elems(obj):  # nothing left: `x = {}`, as Common Ground writes it
+            out = out._splice(obj.meta.start_pos, obj.meta.end_pos, "{}")
+        return out
 
     def append_block(self, block_text: str) -> HclDocument:
         if not self.text.strip():

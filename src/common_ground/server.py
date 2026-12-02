@@ -27,6 +27,11 @@ EDIT_OPS = {
     "unlink": edits.Unlink,
     "set_stack": edits.SetStack,
     "remove": edits.Remove,
+    "add_static_site": edits.AddStaticSite,
+    "call": edits.Call,
+    "uncall": edits.Uncall,
+    "use_third_party": edits.UseThirdParty,
+    "drop_third_party": edits.DropThirdParty,
 }
 
 

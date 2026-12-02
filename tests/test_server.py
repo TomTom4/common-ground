@@ -125,6 +125,13 @@ class TestEditsApi:
             {"op": "set_stack", "node_id": "service:orders", "props": {"max_instances": 5}},
             {"op": "unlink", "service": "orders", "database": "main"},
             {"op": "remove", "node_id": "database:main"},
+            {"op": "add_static_site", "name": "web", "framework": "react"},
+            {"op": "add_service", "name": "billing", "framework": "django"},
+            {"op": "call", "source": "static_site:web", "target": "service:orders"},
+            {"op": "call", "source": "service:orders", "target": "service:billing"},
+            {"op": "uncall", "source": "service:orders", "target": "service:billing"},
+            {"op": "use_third_party", "service": "orders", "third_party": "stripe"},
+            {"op": "drop_third_party", "service": "orders", "third_party": "stripe"},
         ]
         for step in steps:
             r = c.post("/api/edits", json=step)

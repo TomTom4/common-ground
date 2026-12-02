@@ -104,3 +104,81 @@ application = get_wsgi_application()
 
 def render(framework: str, service: str) -> dict[str, str]:
     return {"fastapi": fastapi, "django": django}[framework](service)
+
+
+# ---- static sites (client-side rendering) ------------------------------------
+# Each reads /config.json at startup: Terraform writes the URLs of the apps it calls there.
+
+SITE_FRAMEWORKS = ("html", "react")
+
+_CONFIG_JS = """\
+const config = await fetch("/config.json").then((r) => r.json());
+"""
+
+
+def html_site(site: str) -> dict[str, str]:
+    return {
+        "index.html": f"""\
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{site}</title>
+  </head>
+  <body>
+    <h1>{site}</h1>
+    <pre id="config"></pre>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>
+""",
+        "app.js": _CONFIG_JS + 'document.getElementById("config").textContent = JSON.stringify(config, null, 2);\n',
+    }
+
+
+def react_site(site: str) -> dict[str, str]:
+    return {
+        "package.json": f"""\
+{{
+  "name": "{site}",
+  "private": true,
+  "type": "module",
+  "scripts": {{ "dev": "vite", "build": "vite build" }},
+  "dependencies": {{ "react": "^19.0.0", "react-dom": "^19.0.0" }},
+  "devDependencies": {{ "@vitejs/plugin-react": "^5.0.0", "vite": "^7.0.0" }}
+}}
+""",
+        "vite.config.js": 'import { defineConfig } from "vite";\nimport react from "@vitejs/plugin-react";\n\n'
+                          "export default defineConfig({ plugins: [react()] });\n",
+        "index.html": f"""\
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{site}</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>
+""",
+        "src/main.jsx": 'import { createRoot } from "react-dom/client";\n\n' + _CONFIG_JS + f"""
+function App() {{
+  return (
+    <main>
+      <h1>{site}</h1>
+      <pre>{{JSON.stringify(config, null, 2)}}</pre>
+    </main>
+  );
+}}
+
+createRoot(document.getElementById("root")).render(<App />);
+""",
+    }
+
+
+def render_site(framework: str, site: str) -> dict[str, str]:
+    return {"html": html_site, "react": react_site}[framework](site)

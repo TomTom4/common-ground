@@ -92,3 +92,118 @@ def test_aws_hand_written_link_unlinks_by_value(tmp_path):
     shutil.copytree(FIXTURES / "aws_basic", repo)
     apply(repo, Unlink("orders", "main"))  # removes DB_CONNECTION = aws_db_instance.main.endpoint
     assert ("service:orders", "database:main") not in shape(repo)[1]
+
+
+# ---- static sites, calls, third parties -------------------------------------
+
+from common_ground.edits import AddStaticSite, Call, DropThirdParty, Uncall, UseThirdParty  # noqa: E402
+
+
+def relations(repo):
+    g = extract(repo)
+    return {(r.kind, r.source, r.target): dict(r.props) for n in g.nodes_at(1) for r in g.relations_from(n.id)}
+
+
+def ids(repo):
+    return [n.id for n in extract(repo).nodes_at(1)]
+
+
+def test_apps_sites_and_third_parties_scenario(empty):
+    apply(empty, AddService("api", framework="fastapi"))
+    apply(empty, AddService("billing", framework="django"))
+    apply(empty, AddStaticSite("web", framework="react"))
+    assert extract(empty).get("static_site:web").props == {"framework": "react"}
+    assert (empty / "sites" / "web" / "package.json").exists()
+    fmt_clean(empty)
+
+    apply(empty, Call("static_site:web", "service:api"))
+    apply(empty, Call("service:api", "service:billing"))
+    assert relations(empty) == {
+        ("call", "static_site:web", "service:api"): {"env": ["API_URL"]},
+        ("call", "service:api", "service:billing"): {"env": ["BILLING_URL"]},
+    }
+    fmt_clean(empty)
+
+    apply(empty, UseThirdParty("billing", "stripe"))
+    apply(empty, UseThirdParty("api", "stripe"))  # shares the same vault secret
+    use = {"env": ["STRIPE_API_KEY"], "secret": True}
+    assert relations(empty)[("use", "service:billing", "third_party:stripe")] == use
+    assert relations(empty)[("use", "service:api", "third_party:stripe")] == use
+    assert len(extract(empty).get("third_party:stripe").source_refs) == 1
+    fmt_clean(empty)
+
+    with pytest.raises(EditError) as e:
+        apply(empty, Remove("service:billing"))  # api calls it
+    assert e.value.code == "IN_USE"
+
+    apply(empty, Uncall("service:api", "service:billing"))
+    apply(empty, Uncall("static_site:web", "service:api"))
+    apply(empty, DropThirdParty("api", "stripe"))
+    assert "third_party:stripe" in ids(empty)  # billing still uses it
+    apply(empty, Remove("third_party:stripe"))  # drops it everywhere, and its secret
+    assert [k for k in relations(empty)] == []
+    fmt_clean(empty)
+
+    for node in ("static_site:web", "service:api", "service:billing"):
+        apply(empty, Remove(node))
+    assert ids(empty) == []
+    assert sorted(p.name for p in (empty / "infra").iterdir()) == ["providers.tf"]
+    assert (empty / "sites" / "web").exists()  # code is never deleted
+
+
+@pytest.mark.parametrize("edit, code", [
+    (Call("service:api", "service:api"), "INVALID_VALUE"),
+    (Call("service:api", "database:main"), "INVALID_VALUE"),
+    (Call("database:main", "service:api"), "INVALID_VALUE"),
+    (Call("service:api", "service:ghost"), "UNKNOWN_NODE"),
+    (Uncall("service:api", "service:billing"), "NOT_LINKED"),
+    (UseThirdParty("api", "Stripe!"), "INVALID_NAME"),
+    (DropThirdParty("api", "stripe"), "NOT_LINKED"),
+    (AddStaticSite("web", framework="angular"), "INVALID_VALUE"),
+    (SetStack("static_site:site", {"framework": "html"}), "IMMUTABLE"),
+])
+def test_refusals(empty, edit, code):
+    apply(empty, AddService("api", framework="fastapi"))
+    apply(empty, AddService("billing", framework="fastapi"))
+    apply(empty, AddDatabase("main", engine="postgres", size="small"))
+    apply(empty, AddStaticSite("site", framework="html"))
+    with pytest.raises(EditError) as e:
+        apply(empty, edit)
+    assert e.value.code == code
+
+
+def test_repeated_call_or_use_is_refused(empty):
+    apply(empty, AddService("api", framework="fastapi"))
+    apply(empty, AddService("billing", framework="fastapi"))
+    apply(empty, Call("service:api", "service:billing"))
+    apply(empty, UseThirdParty("api", "stripe"))
+    for edit in (Call("service:api", "service:billing"), UseThirdParty("api", "stripe")):
+        with pytest.raises(EditError) as e:
+            apply(empty, edit)
+        assert e.value.code == "ALREADY_EXISTS"
+
+
+@pytest.mark.parametrize("fixture", ["gcp_basic", "aws_basic"])
+def test_hand_written_fixture_edits(fixture, tmp_path):
+    repo = tmp_path / "r"
+    shutil.copytree(FIXTURES / fixture, repo)
+    apply(repo, Uncall("service:orders", "service:billing"))  # env var written by hand
+    assert ("call", "service:orders", "service:billing") not in relations(repo)
+    if fixture == "gcp_basic":
+        apply(repo, UseThirdParty("orders", "stripe"))  # reuses the existing secret
+        assert len(extract(repo).get("third_party:stripe").source_refs) == 1
+    else:
+        # hand-written ECS task: no local.orders_secrets map to add the secret to
+        with pytest.raises(EditError) as e:
+            apply(repo, UseThirdParty("orders", "stripe"))
+        assert e.value.code == "UNSUPPORTED_LAYOUT" and "orders_secrets" in str(e.value)
+    # the site's config.json is inline jsonencode({...}): read, but not editable
+    with pytest.raises(EditError) as e:
+        apply(repo, Uncall("static_site:web", "service:orders"))
+    assert e.value.code == "UNSUPPORTED_LAYOUT"
+
+
+def test_static_site_skeletons_read_back(empty):
+    apply(empty, AddStaticSite("plain", framework="html"))
+    assert extract(empty).get("static_site:plain").props == {"framework": "html"}
+    assert (empty / "sites" / "plain" / "index.html").exists()

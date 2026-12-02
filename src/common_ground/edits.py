@@ -17,7 +17,8 @@ from common_ground.extract import ExtractError, extract
 from common_ground import providers
 from common_ground import skeletons
 from common_ground.hcl_patch import HclDocument, PatchError
-from common_ground.terraform import has_provider
+from common_ground.providers.common import secret_env, secret_label, url_env
+from common_ground.terraform import has_provider, read_dir
 
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,48}$")
 RESERVED = {"providers"}
@@ -77,11 +78,50 @@ class Remove:
     node_id: str
 
 
-Edit = AddDatabase | AddService | Link | Unlink | SetStack | Remove
+@dataclass(frozen=True)
+class AddStaticSite:
+    """A client-side app: static files in a public bucket, configured by config.json."""
+
+    name: str
+    framework: str = "html"
+
+
+@dataclass(frozen=True)
+class Call:
+    """source (service or static site id) calls target (service id): it gets the target's URL."""
+
+    source: str
+    target: str
+
+
+@dataclass(frozen=True)
+class Uncall:
+    source: str
+    target: str
+
+
+@dataclass(frozen=True)
+class UseThirdParty:
+    """The service gets <NAME>_API_KEY from a vault secret, created if missing."""
+
+    service: str
+    third_party: str
+
+
+@dataclass(frozen=True)
+class DropThirdParty:
+    service: str
+    third_party: str
+
+
+Edit = (AddDatabase | AddService | Link | Unlink | SetStack | Remove
+        | AddStaticSite | Call | Uncall | UseThirdParty | DropThirdParty)
 
 # Changing these would mean rewriting app code or migrating data: not an infra edit.
-_IMMUTABLE = {Kind.SERVICE: {"framework"}, Kind.DATABASE: {"engine"}}
-_SETTABLE = {Kind.SERVICE: {"exposure", "min_instances", "max_instances"}, Kind.DATABASE: {"size"}}
+_IMMUTABLE = {Kind.SERVICE: {"framework"}, Kind.DATABASE: {"engine"},
+              Kind.STATIC_SITE: {"framework"}, Kind.THIRD_PARTY: set()}
+_SETTABLE = {Kind.SERVICE: {"exposure", "min_instances", "max_instances"}, Kind.DATABASE: {"size"},
+             Kind.STATIC_SITE: set(), Kind.THIRD_PARTY: set()}
 
 
 @dataclass
@@ -206,6 +246,37 @@ def _doc(repo: Path, node: Node) -> tuple[str, HclDocument]:
     return rel, HclDocument((repo / rel).read_text())
 
 
+class _Docs:
+    """Edits spread over several files: each file is read once and patched in turn."""
+
+    def __init__(self, repo: Path) -> None:
+        self.repo = repo
+        self.docs: dict[str, HclDocument] = {}
+
+    def get(self, rel: str) -> HclDocument:
+        if rel not in self.docs:
+            path = self.repo / rel
+            self.docs[rel] = HclDocument(path.read_text() if path.exists() else "")
+        return self.docs[rel]
+
+    def set(self, rel: str, doc: HclDocument) -> None:
+        self.docs[rel] = doc
+
+    def writes(self) -> dict[str, str | None]:
+        return {rel: d.text if d.text.strip() else None for rel, d in self.docs.items()}
+
+
+def _find(repo: Path, config: Config, rtype: str, label: str) -> SourceRef | None:
+    for r in read_dir(repo / config.paths.infra, repo):
+        if (r.type, r.label) == (rtype, label):
+            return SourceRef(r.path, r.address)
+    return None
+
+
+def _relation(graph: ConceptGraph, kind: RelationKind, source: str, target: str) -> Relation | None:
+    return next((r for r in graph.relations_from(source) if r.kind == kind and r.target == target), None)
+
+
 def _plan_link(e: Link, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
     _check_choice("access", e.access, ACCESS)
     svc = _existing(graph, f"{Kind.SERVICE}:{e.service}")
@@ -238,6 +309,8 @@ def _plan_set_stack(e: SetStack, graph: ConceptGraph, repo: Path, config: Config
     keys = set(e.props)
     if keys & _IMMUTABLE[node.kind]:
         raise EditError("IMMUTABLE", f"{', '.join(sorted(keys & _IMMUTABLE[node.kind]))} can't change after creation")
+    if not _SETTABLE[node.kind]:
+        raise EditError("INVALID_VALUE", f"a {node.kind} has no stack props to change")
     unknown = keys - _SETTABLE[node.kind]
     if unknown:
         raise EditError("INVALID_VALUE", f"unknown {node.kind} props: {', '.join(sorted(unknown))}")
@@ -260,21 +333,146 @@ def _plan_set_stack(e: SetStack, graph: ConceptGraph, repo: Path, config: Config
     return _Plan({rel: doc.text}, expected)
 
 
+def _drop_uses(docs: _Docs, prov, graph: ConceptGraph, use: Relation) -> None:
+    svc = graph.get(use.source)
+    rel = svc.source_refs[0].path
+    docs.set(rel, prov.patch_drop(docs.get(rel), svc.name, list(use.props["env"])))
+
+
+def _remove_secrets(docs: _Docs, prov, third_party: Node) -> None:
+    for ref in third_party.source_refs:
+        docs.set(ref.path, prov.remove_secret(docs.get(ref.path), ref.address.split(".", 1)[1]))
+
+
 def _plan_remove(e: Remove, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
     node = _existing(graph, e.node_id)
+    prov = _prov(config)
+    docs = _Docs(repo)
+    notes: list[str] = []
+    expected = graph.copy()
+
+    if node.kind is Kind.THIRD_PARTY:
+        for use in graph.relations_to(node.id):
+            _drop_uses(docs, prov, graph, use)
+        _remove_secrets(docs, prov, node)
+        expected.remove(node.id)
+        return _Plan(docs.writes(), expected, notes)
+
     users = graph.relations_to(node.id)
     if users:
-        raise EditError("IN_USE", f"{node.id} is linked from {', '.join(r.source for r in users)}; unlink first")
+        raise EditError("IN_USE", f"{node.id} is used by {', '.join(r.source for r in users)}; remove those links first")
+    rel = node.source_refs[0].path
+    if node.kind is Kind.SERVICE:
+        docs.set(rel, prov.remove_service(docs.get(rel), node.name))
+        if (repo / config.paths.services / node.name).exists():
+            notes.append(f"{config.paths.services}/{node.name} kept: delete the code yourself if you don't need it")
+        for use in graph.relations_from(node.id):
+            if use.kind == RelationKind.USE and len(graph.relations_to(use.target)) == 1:
+                expected.remove(use.target)  # nobody else uses it: it disappears with its last user
+                notes.append(f"{use.target}: its vault secret is kept; remove it with the third party if unused")
+    elif node.kind is Kind.STATIC_SITE:
+        docs.set(rel, prov.remove_site(docs.get(rel), node.name))
+        if (repo / config.paths.sites / node.name).exists():
+            notes.append(f"{config.paths.sites}/{node.name} kept: delete the code yourself if you don't need it")
+    else:
+        docs.set(rel, prov.remove_database(docs.get(rel), node.name))
+    expected.remove(node.id)
+    return _Plan(docs.writes(), expected, notes)
+
+
+def _plan_add_static_site(e: AddStaticSite, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
+    _check_name(e.name)
+    _check_choice("framework", e.framework, skeletons.SITE_FRAMEWORKS)
+    _check_new(graph, f"{Kind.STATIC_SITE}:{e.name}")
     prov = _prov(config)
-    rel, doc = _doc(repo, node)
-    doc = prov.remove_service(doc, node.name) if node.kind is Kind.SERVICE else prov.remove_database(doc, node.name)
-    notes = []
-    if node.kind is Kind.SERVICE and (repo / config.paths.services / node.name).exists():
-        notes.append(f"{config.paths.services}/{node.name} kept: delete the code yourself if you don't need it")
+    rel = f"{config.paths.infra}/{prov.site_file(e.name)}"
+    folder = f"{config.paths.sites}/{e.name}"
+    _check_free(repo, rel)
+    _check_free(repo, folder)
+
+    writes: dict[str, str | None] = {}
+    _bootstrap(repo, config, writes)
+    writes[rel] = prov.render_site(e.name, config.region)
+    for sub_path, text in skeletons.render_site(e.framework, e.name).items():
+        writes[f"{folder}/{sub_path}"] = text
 
     expected = graph.copy()
-    expected.remove(node.id)
-    return _Plan({rel: doc.text if doc.text.strip() else None}, expected, notes)
+    expected.add(Node.create(Kind.STATIC_SITE, e.name, {"framework": e.framework},
+                             [SourceRef(rel, f"{prov.BUCKET}.{e.name}")]))
+    return _Plan(writes, expected, [f"{folder}: {e.framework} app reading /config.json; "
+                                    f"upload its build to the bucket"])
+
+
+def _plan_call(e: Call, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
+    src, tgt = _existing(graph, e.source), _existing(graph, e.target)
+    if src.kind not in (Kind.SERVICE, Kind.STATIC_SITE) or tgt.kind is not Kind.SERVICE or src.id == tgt.id:
+        raise EditError("INVALID_VALUE", f"{src.id} can't call {tgt.id}: a service or static site calls another service")
+    if _relation(graph, RelationKind.CALL, src.id, tgt.id):
+        raise EditError("ALREADY_EXISTS", f"{src.id} already calls {tgt.id}")
+    rel, doc = _doc(repo, src)
+    doc = _prov(config).patch_call(doc, str(src.kind), src.name, tgt.name)
+
+    expected = graph.copy()
+    expected.link(Relation(RelationKind.CALL, src.id, tgt.id, {"env": [url_env(tgt.name)]}))
+    return _Plan({rel: doc.text}, expected)
+
+
+def _plan_uncall(e: Uncall, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
+    src, tgt = _existing(graph, e.source), _existing(graph, e.target)
+    if not _relation(graph, RelationKind.CALL, src.id, tgt.id):
+        raise EditError("NOT_LINKED", f"{src.id} does not call {tgt.id}")
+    rel, doc = _doc(repo, src)
+    doc = _prov(config).patch_uncall(doc, str(src.kind), src.name, tgt.name)
+
+    expected = graph.copy()
+    expected.unlink(src.id, tgt.id)
+    return _Plan({rel: doc.text}, expected)
+
+
+def _plan_use(e: UseThirdParty, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
+    _check_name(e.third_party)
+    svc = _existing(graph, f"{Kind.SERVICE}:{e.service}")
+    tp_id = f"{Kind.THIRD_PARTY}:{e.third_party}"
+    if _relation(graph, RelationKind.USE, svc.id, tp_id):
+        raise EditError("ALREADY_EXISTS", f"{svc.id} already uses {tp_id}")
+    prov = _prov(config)
+    docs = _Docs(repo)
+    label = secret_label(e.third_party)
+    secret = _find(repo, config, prov.SECRET, label)
+    if secret is None:
+        rel = f"{config.paths.infra}/secrets.tf"
+        docs.set(rel, docs.get(rel).append_block(prov.render_secret(e.third_party)))
+        secret = SourceRef(rel, f"{prov.SECRET}.{label}")
+    svc_rel = svc.source_refs[0].path
+    docs.set(svc_rel, prov.patch_use(docs.get(svc_rel), svc.name, e.third_party))
+
+    expected = graph.copy()
+    try:
+        old = expected.get(tp_id)
+        refs = sorted(set(old.source_refs) | {secret}, key=lambda r: (r.path, r.address))
+        expected.replace(Node.create(Kind.THIRD_PARTY, e.third_party, {}, refs))
+    except UnknownNode:
+        expected.add(Node.create(Kind.THIRD_PARTY, e.third_party, {}, [secret]))
+    expected.link(Relation(RelationKind.USE, svc.id, tp_id, {"env": [secret_env(e.third_party)], "secret": True}))
+    return _Plan(docs.writes(), expected, [f"put the {e.third_party} key in the vault secret {secret.address}"])
+
+
+def _plan_drop(e: DropThirdParty, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
+    svc = _existing(graph, f"{Kind.SERVICE}:{e.service}")
+    tp_id = f"{Kind.THIRD_PARTY}:{e.third_party}"
+    use = _relation(graph, RelationKind.USE, svc.id, tp_id)
+    if use is None:
+        raise EditError("NOT_LINKED", f"{svc.id} does not use {tp_id}")
+    prov = _prov(config)
+    docs = _Docs(repo)
+    _drop_uses(docs, prov, graph, use)
+
+    expected = graph.copy()
+    expected.unlink(svc.id, tp_id)
+    if len(graph.relations_to(tp_id)) == 1:  # it was the last user: the secret goes too
+        _remove_secrets(docs, prov, graph.get(tp_id))
+        expected.remove(tp_id)
+    return _Plan(docs.writes(), expected)
 
 
 _PLANNERS = {
@@ -284,6 +482,11 @@ _PLANNERS = {
     AddService: _plan_add_service,
     Link: _plan_link,
     Unlink: _plan_unlink,
+    AddStaticSite: _plan_add_static_site,
+    Call: _plan_call,
+    Uncall: _plan_uncall,
+    UseThirdParty: _plan_use,
+    DropThirdParty: _plan_drop,
 }
 
 

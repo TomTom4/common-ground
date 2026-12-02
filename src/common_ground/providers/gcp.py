@@ -8,7 +8,8 @@ from pathlib import Path
 
 from common_ground.concepts import ConceptGraph, Kind, Node, Relation, RelationKind, SourceRef
 from common_ground.config import Config
-from common_ground.providers.common import EnvVar, add_app_relations, config_keys
+from common_ground.providers.common import (EnvVar, add_app_relations, config_keys, secret_env, secret_label,
+                                            site_config_local, url_env)
 from common_ground.stack import detect_framework, detect_site_framework, detect_ui
 from common_ground.terraform import Resource, block, unquote
 
@@ -100,7 +101,8 @@ def _bucket_of(r: Resource) -> str | None:
     return m.group(1) if m else None
 
 
-def _add_sites(graph: ConceptGraph, resources: list[Resource], repo: Path, config: Config) -> dict[str, list]:
+def _add_sites(graph: ConceptGraph, resources: list[Resource], locals_: dict,
+               repo: Path, config: Config) -> dict[str, list]:
     sites = {r.label: r for r in resources if r.type == BUCKET and "website" in r.body}
     for label, r in sites.items():
         graph.add(Node.create(Kind.STATIC_SITE, label,
@@ -110,7 +112,7 @@ def _add_sites(graph: ConceptGraph, resources: list[Resource], repo: Path, confi
     for r in resources:
         site = _bucket_of(r) if r.type == OBJECT else None
         if site in sites and unquote(r.body.get("name", '""')) == "config.json":
-            configs[site] = config_keys(str(r.body.get("content", "")), SERVICE)
+            configs[site] = config_keys(str(r.body.get("content", "")), SERVICE, locals_)
     return configs
 
 
@@ -127,7 +129,7 @@ def to_graph(resources: list[Resource], locals_: dict, repo: Path, config: Confi
         for name in sorted(_referenced_databases(r) & databases):
             access = _env(r).get(access_env(name), "rw")
             graph.link(Relation(RelationKind.LINK, f"service:{r.label}", f"database:{name}", {"access": access}))
-    configs = _add_sites(graph, resources, repo, config)
+    configs = _add_sites(graph, resources, locals_, repo, config)
     secrets = {r.label: SourceRef(r.path, r.address) for r in resources if r.type == SECRET}
     add_app_relations(graph, {r.label: _env_vars(r) for r in services}, configs, SERVICE, secrets)
     return graph
@@ -265,3 +267,107 @@ def remove_service(doc, name: str):
 
 def remove_database(doc, name: str):
     return doc.remove_block(("resource", DATABASE, name))
+
+
+# ---- static sites, calls, third parties -------------------------------------
+
+IAM_MEMBER = "google_storage_bucket_iam_member"
+SITE_TYPES = (BUCKET, IAM_MEMBER)
+
+
+def site_file(name: str) -> str:
+    return f"{name}_site.tf"
+
+
+def service_url(service: str) -> str:
+    return f"{SERVICE}.{service}.uri"
+
+
+def render_site(name: str, region: str) -> str:
+    local = site_config_local(name)
+    return f'''\
+# Static site: built files go in this bucket; the app reads config.json at startup.
+resource "{BUCKET}" "{name}" {{
+  name                        = "${{var.project}}-{name}"
+  location                    = "{region}"
+  uniform_bucket_level_access = true
+
+  website {{
+    main_page_suffix = "index.html"
+    not_found_page   = "index.html"
+  }}
+}}
+
+resource "{IAM_MEMBER}" "{name}" {{
+  bucket = {BUCKET}.{name}.name
+  role   = "roles/storage.objectViewer"
+  member = "allUsers"
+}}
+
+resource "{OBJECT}" "{local}" {{
+  bucket  = {BUCKET}.{name}.name
+  name    = "config.json"
+  content = jsonencode(local.{local})
+}}
+
+locals {{
+  {local} = {{}}
+}}
+'''
+
+
+def render_secret(third_party: str) -> str:
+    return f'''\
+resource "{SECRET}" "{secret_label(third_party)}" {{
+  secret_id = "{third_party}-api-key"
+
+  replication {{
+    auto {{}}
+  }}
+}}
+'''
+
+
+def _secret_env_block(third_party: str) -> str:
+    return (
+        f'env {{\n  name = "{secret_env(third_party)}"\n  value_source {{\n    secret_key_ref {{\n'
+        f'      secret  = {SECRET}.{secret_label(third_party)}.secret_id\n      version = "latest"\n'
+        f'    }}\n  }}\n}}\n'
+    )
+
+
+def patch_call(doc, source_kind: str, source: str, target: str):
+    if source_kind == "static_site":
+        return doc.set_object_key(("locals",), site_config_local(source), url_env(target), service_url(target))
+    return doc.append_child_block(_containers(source), render_env(url_env(target), service_url(target)))
+
+
+def patch_uncall(doc, source_kind: str, source: str, target: str):
+    ref = f"{SERVICE}.{target}."
+    if source_kind == "static_site":
+        return doc.remove_object_keys(("locals",), site_config_local(source), lambda k, v: ref in v)
+    return doc.remove_child_blocks(_containers(source), "env", lambda t: ref in t)
+
+
+def patch_use(doc, service: str, third_party: str):
+    return doc.append_child_block(_containers(service), _secret_env_block(third_party))
+
+
+def patch_drop(doc, service: str, env_names: list[str]):
+    quoted = [f'"{n}"' for n in env_names]
+    return doc.remove_child_blocks(_containers(service), "env", lambda t: any(q in t for q in quoted))
+
+
+def remove_secret(doc, label: str):
+    return doc.remove_block(("resource", SECRET, label))
+
+
+def remove_site(doc, name: str):
+    for rtype, label in [(t, name) for t in SITE_TYPES] + [(OBJECT, site_config_local(name))]:
+        if doc.has_block(("resource", rtype, label)):
+            doc = doc.remove_block(("resource", rtype, label))
+    try:
+        doc = doc.remove_attribute(("locals",), site_config_local(name))
+    except Exception:
+        return doc
+    return doc.remove_empty_blocks(("locals",))
