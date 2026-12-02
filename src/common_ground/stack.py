@@ -55,10 +55,10 @@ def detect_site_framework(site_dir: Path) -> str:
         try:
             data = json.loads(package.read_text())
         except json.JSONDecodeError:
-            return "js"
+            return "vanilla"
         deps = {**data.get("dependencies", {}), **data.get("devDependencies", {})}
         for dep, name in SITE_FRAMEWORKS.items():
             if dep in deps:
                 return name
-        return "js"
-    return "html" if (site_dir / "index.html").exists() else "unknown"
+        return "vanilla"  # a bundler, no UI framework
+    return "vanilla" if (site_dir / "index.html").exists() else "unknown"

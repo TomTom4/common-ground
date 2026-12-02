@@ -113,7 +113,7 @@ const KINDS: { kind: Kind; label: string }[] = [
   { kind: "database", label: "Database" },
   { kind: "static_site", label: "Static site" },
 ];
-export const SITE_FRAMEWORKS = ["html", "react"];
+export const SITE_FRAMEWORKS = ["vanilla", "react", "vue"];
 
 export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const titleId = useId();
@@ -183,7 +183,7 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
               autoFocus
               className={control}
               value={name}
-              placeholder={{ service: "orders", database: "main", static_site: "web" }[kind]}
+              placeholder={`ex: ${{ service: "orders", database: "main", static_site: "web" }[kind]}`}
               onChange={(e) => setName(e.target.value)}
             />
           )}
@@ -211,7 +211,8 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
           <>
             <Select label="Framework" value={siteFramework} options={SITE_FRAMEWORKS} onChange={setSiteFramework} />
             <p className="text-xs text-muted-foreground">
-              Client-side app served from a public bucket. It reads the URLs of the apps it calls from /config.json.
+              Client-side app in TypeScript (Vite), served from a public bucket. It reads the URLs of the apps it
+              calls from /config.json.
             </p>
           </>
         )}
@@ -414,7 +415,7 @@ function ThirdParties({ service, graph, run, busy }: { service: ConceptNode; gra
           if (await run({ op: "use_third_party", service: service.name, third_party: draft })) setDraft("");
         }}
       >
-        <input aria-label="Third party" placeholder="stripe" className={cn(control, "h-8 flex-1")} value={draft} onChange={(e) => setDraft(e.target.value)} />
+        <input aria-label="Third party" placeholder="ex: stripe" className={cn(control, "h-8 flex-1")} value={draft} onChange={(e) => setDraft(e.target.value)} />
         <Button type="submit" size="sm" variant="outline" disabled={busy || !draft}>
           Use
         </Button>

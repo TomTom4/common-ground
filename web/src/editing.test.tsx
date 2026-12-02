@@ -229,9 +229,12 @@ test("add a static site with its framework", async () => {
   const { u, dialog } = await openAddDialog();
   await u.click(within(dialog).getByRole("radio", { name: "Static site" }));
   await u.type(within(dialog).getByLabelText("Name"), "web");
-  await u.selectOptions(within(dialog).getByLabelText("Framework"), "react");
+  const framework = within(dialog).getByLabelText("Framework");
+  expect([...(framework as HTMLSelectElement).options].map((o) => o.text)).toEqual(["Vanilla", "React", "Vue"]);
+  expect(within(dialog).getByText(/TypeScript/)).toBeInTheDocument();
+  await u.selectOptions(framework, "vue");
   await u.click(within(dialog).getByRole("button", { name: "Create" }));
-  expect(edits).toEqual([{ op: "add_static_site", name: "web", framework: "react" }]);
+  expect(edits).toEqual([{ op: "add_static_site", name: "web", framework: "vue" }]);
 });
 
 test("a service that renders HTML shows a serves UI badge", async () => {
@@ -270,6 +273,7 @@ test("a service lists its third parties; drop one, use a new one", async () => {
   const tps = within(panel).getByRole("list", { name: "Third parties" });
   expect(within(tps).getByText("STRIPE_API_KEY")).toBeInTheDocument();
   await u.click(within(tps).getByRole("button", { name: "Stop using stripe" }));
+  expect(within(panel).getByLabelText("Third party")).toHaveAttribute("placeholder", "ex: stripe");
   await u.type(within(panel).getByLabelText("Third party"), "sendgrid");
   await u.click(within(panel).getByRole("button", { name: "Use" }));
 

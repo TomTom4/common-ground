@@ -10,12 +10,11 @@ const LABELS: Record<string, string> = {
   unknown: "?",
   postgres: "Postgres",
   mysql: "MySQL",
-  html: "HTML",
+  vanilla: "Vanilla",
   react: "React",
   vue: "Vue",
   svelte: "Svelte",
   angular: "Angular",
-  js: "JavaScript",
 };
 export const label = (v: unknown) => LABELS[String(v)] ?? String(v);
 

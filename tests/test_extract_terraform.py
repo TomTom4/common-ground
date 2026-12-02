@@ -155,7 +155,11 @@ def test_static_site_framework_comes_from_its_folder(tmp_path):
     site = tmp_path / "r" / "sites" / "web"
     (site / "package.json").unlink()
     (site / "index.html").write_text("<!doctype html>\n")
-    assert extract(tmp_path / "r").get("static_site:web").props["framework"] == "html"
+    assert extract(tmp_path / "r").get("static_site:web").props["framework"] == "vanilla"
+    (site / "package.json").write_text('{"dependencies": {"vue": "^3"}}')
+    assert extract(tmp_path / "r").get("static_site:web").props["framework"] == "vue"
+    (site / "package.json").write_text('{"devDependencies": {"vite": "^7", "typescript": "^5"}}')
+    assert extract(tmp_path / "r").get("static_site:web").props["framework"] == "vanilla"
 
 
 def test_fastapi_with_jinja2_serves_ui(tmp_path):

@@ -107,18 +107,65 @@ def render(framework: str, service: str) -> dict[str, str]:
 
 
 # ---- static sites (client-side rendering) ------------------------------------
-# Each reads /config.json at startup: Terraform writes the URLs of the apps it calls there.
+# Vite + TypeScript. Each app reads /config.json at startup: Terraform writes the
+# URLs of the apps it calls there.
 
-SITE_FRAMEWORKS = ("html", "react")
+SITE_FRAMEWORKS = ("vanilla", "react", "vue")
 
-_CONFIG_JS = """\
-const config = await fetch("/config.json").then((r) => r.json());
+_LOAD_CONFIG = """\
+export type Config = Record<string, string>;
+
+/** URLs of the apps this site calls, written by Terraform into config.json. */
+export async function loadConfig(): Promise<Config> {
+  const response = await fetch("/config.json");
+  return response.ok ? response.json() : {};
+}
 """
 
 
-def html_site(site: str) -> dict[str, str]:
-    return {
-        "index.html": f"""\
+def _package(site: str, deps: dict[str, str], dev: dict[str, str]) -> str:
+    def block(d: dict[str, str]) -> str:
+        return ",\n".join(f'    "{k}": "{v}"' for k, v in sorted(d.items()))
+
+    return f"""\
+{{
+  "name": "{site}",
+  "private": true,
+  "type": "module",
+  "scripts": {{
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build"
+  }},
+  "dependencies": {{
+{block(deps)}
+  }},
+  "devDependencies": {{
+{block({"typescript": "^5.9.0", "vite": "^7.0.0", **dev})}
+  }}
+}}
+"""
+
+
+def _tsconfig(extra: str = "") -> str:
+    return f"""\
+{{
+  "compilerOptions": {{
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "types": ["vite/client"]{extra}
+  }},
+  "include": ["src"]
+}}
+"""
+
+
+def _index(site: str, entry: str, root: str = '<div id="app"></div>') -> str:
+    return f"""\
 <!doctype html>
 <html lang="en">
   <head>
@@ -127,46 +174,48 @@ def html_site(site: str) -> dict[str, str]:
     <title>{site}</title>
   </head>
   <body>
-    <h1>{site}</h1>
-    <pre id="config"></pre>
-    <script type="module" src="app.js"></script>
+    {root}
+    <script type="module" src="/{entry}"></script>
   </body>
 </html>
+"""
+
+
+def vanilla_site(site: str) -> dict[str, str]:
+    return {
+        "package.json": _package(site, {}, {}).replace('  "dependencies": {\n\n  },\n', ""),
+        "tsconfig.json": _tsconfig(),
+        "index.html": _index(site, "src/main.ts"),
+        "src/config.ts": _LOAD_CONFIG,
+        "src/main.ts": f"""\
+import {{ loadConfig }} from "./config";
+
+const config = await loadConfig();
+document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
+  <h1>{site}</h1>
+  <pre>${{JSON.stringify(config, null, 2)}}</pre>
+`;
 """,
-        "app.js": _CONFIG_JS + 'document.getElementById("config").textContent = JSON.stringify(config, null, 2);\n',
     }
 
 
 def react_site(site: str) -> dict[str, str]:
     return {
-        "package.json": f"""\
-{{
-  "name": "{site}",
-  "private": true,
-  "type": "module",
-  "scripts": {{ "dev": "vite", "build": "vite build" }},
-  "dependencies": {{ "react": "^19.0.0", "react-dom": "^19.0.0" }},
-  "devDependencies": {{ "@vitejs/plugin-react": "^5.0.0", "vite": "^7.0.0" }}
-}}
-""",
-        "vite.config.js": 'import { defineConfig } from "vite";\nimport react from "@vitejs/plugin-react";\n\n'
+        "package.json": _package(
+            site,
+            {"react": "^19.0.0", "react-dom": "^19.0.0"},
+            {"@vitejs/plugin-react": "^5.0.0", "@types/react": "^19.0.0", "@types/react-dom": "^19.0.0"},
+        ),
+        "tsconfig.json": _tsconfig(',\n    "jsx": "react-jsx"'),
+        "vite.config.ts": 'import { defineConfig } from "vite";\nimport react from "@vitejs/plugin-react";\n\n'
                           "export default defineConfig({ plugins: [react()] });\n",
-        "index.html": f"""\
-<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>{site}</title>
-  </head>
-  <body>
-    <div id="root"></div>
-    <script type="module" src="/src/main.jsx"></script>
-  </body>
-</html>
-""",
-        "src/main.jsx": 'import { createRoot } from "react-dom/client";\n\n' + _CONFIG_JS + f"""
-function App() {{
+        "index.html": _index(site, "src/main.tsx", '<div id="root"></div>'),
+        "src/config.ts": _LOAD_CONFIG,
+        "src/main.tsx": f"""\
+import {{ createRoot }} from "react-dom/client";
+import {{ loadConfig, type Config }} from "./config";
+
+function App({{ config }}: {{ config: Config }}) {{
   return (
     <main>
       <h1>{site}</h1>
@@ -175,10 +224,46 @@ function App() {{
   );
 }}
 
-createRoot(document.getElementById("root")).render(<App />);
+const config = await loadConfig();
+createRoot(document.getElementById("root")!).render(<App config={{config}} />);
+""",
+    }
+
+
+def vue_site(site: str) -> dict[str, str]:
+    return {
+        "package.json": _package(site, {"vue": "^3.5.0"}, {"@vitejs/plugin-vue": "^6.0.0", "vue-tsc": "^3.0.0"})
+        .replace('"build": "tsc --noEmit && vite build"', '"build": "vue-tsc --noEmit && vite build"'),
+        "tsconfig.json": _tsconfig().replace('"include": ["src"]', '"include": ["src/**/*.ts", "src/**/*.vue"]'),
+        "vite.config.ts": 'import { defineConfig } from "vite";\nimport vue from "@vitejs/plugin-vue";\n\n'
+                          "export default defineConfig({ plugins: [vue()] });\n",
+        "index.html": _index(site, "src/main.ts"),
+        "src/config.ts": _LOAD_CONFIG,
+        "src/env.d.ts": 'declare module "*.vue" {\n  import type { DefineComponent } from "vue";\n'
+                        "  const component: DefineComponent;\n  export default component;\n}\n",
+        "src/main.ts": """\
+import { createApp } from "vue";
+import App from "./App.vue";
+import { loadConfig } from "./config";
+
+createApp(App, { config: await loadConfig() }).mount("#app");
+""",
+        "src/App.vue": f"""\
+<script setup lang="ts">
+import type {{ Config }} from "./config";
+
+defineProps<{{ config: Config }}>();
+</script>
+
+<template>
+  <main>
+    <h1>{site}</h1>
+    <pre>{{{{ JSON.stringify(config, null, 2) }}}}</pre>
+  </main>
+</template>
 """,
     }
 
 
 def render_site(framework: str, site: str) -> dict[str, str]:
-    return {"html": html_site, "react": react_site}[framework](site)
+    return {"vanilla": vanilla_site, "react": react_site, "vue": vue_site}[framework](site)

@@ -160,13 +160,13 @@ def test_apps_sites_and_third_parties_scenario(empty):
     (UseThirdParty("api", "Stripe!"), "INVALID_NAME"),
     (DropThirdParty("api", "stripe"), "NOT_LINKED"),
     (AddStaticSite("web", framework="angular"), "INVALID_VALUE"),
-    (SetStack("static_site:site", {"framework": "html"}), "IMMUTABLE"),
+    (SetStack("static_site:site", {"framework": "vue"}), "IMMUTABLE"),
 ])
 def test_refusals(empty, edit, code):
     apply(empty, AddService("api", framework="fastapi"))
     apply(empty, AddService("billing", framework="fastapi"))
     apply(empty, AddDatabase("main", engine="postgres", size="small"))
-    apply(empty, AddStaticSite("site", framework="html"))
+    apply(empty, AddStaticSite("site", framework="vanilla"))
     with pytest.raises(EditError) as e:
         apply(empty, edit)
     assert e.value.code == code
@@ -203,7 +203,14 @@ def test_hand_written_fixture_edits(fixture, tmp_path):
     assert e.value.code == "UNSUPPORTED_LAYOUT"
 
 
-def test_static_site_skeletons_read_back(empty):
-    apply(empty, AddStaticSite("plain", framework="html"))
-    assert extract(empty).get("static_site:plain").props == {"framework": "html"}
-    assert (empty / "sites" / "plain" / "index.html").exists()
+@pytest.mark.parametrize("framework, entry", [
+    ("vanilla", "src/main.ts"), ("react", "src/main.tsx"), ("vue", "src/App.vue"),
+])
+def test_static_site_skeletons_read_back_in_typescript(empty, framework, entry):
+    apply(empty, AddStaticSite("site", framework=framework))
+    assert extract(empty).get("static_site:site").props == {"framework": framework}
+    folder = empty / "sites" / "site"
+    assert (folder / entry).exists()
+    assert (folder / "tsconfig.json").exists()  # TypeScript by default
+    assert '"typescript"' in (folder / "package.json").read_text()
+    assert "/config.json" in "".join(p.read_text() for p in (folder / "src").rglob("*.*"))
