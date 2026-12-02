@@ -9,6 +9,19 @@ cd your-repo
 common-ground          # same as: common-ground open .
 ```
 
+### With a coding agent
+
+Open-ended requests ("add a Redis cache in front of orders") go to an agent. Typed in the editor's
+**Agent** drawer, they wait until an agent picks them up:
+
+```sh
+common-ground poll                     # waits for the next request; prints request, about, where, text
+# ... the agent changes the code; the canvas updates by itself ...
+common-ground reply r1 "Added infra/cache.tf"   # shows under the request in the editor
+```
+
+One editor runs per repo: a second `common-ground open` reuses it.
+
 ## Develop
 
 ```sh

@@ -85,7 +85,7 @@ Each step starts with a failing test.
     - **Site frameworks:** vanilla, React, Vue, in TypeScript by default (Vite; each skeleton installs, type-checks and builds).
     - **Later (asked by the user):** a generic way to set up config (env vars, settings) beyond third parties; choosing a static site's hosting: bucket, or nginx in Docker on a VM.
 8c. **Service image** (½ day). ✅ Done. `image` is a service stack prop: the image your CI pushes, set in the Add dialog or the panel (GCP: `containers.image`; AWS: `image` inside the task's `container_definitions`, swapped in place). Without one, a service runs the cloud's sample image and its card says "sample image". Building the image from the generated Dockerfile (CI workflow + registry) is level 2.
-9. **CLI and agent loop** (1 day). Red: `open` starts a single server; `poll` returns the queued open-ended edits; `reply` sends a reply to the UI. Green: CLI.
+9. **CLI and agent loop** (1 day). ✅ Done. One editor per repo (a record in the user cache; a second `open` reuses it). The **Agent** drawer sends a request with the selected card; `common-ground poll` long-polls and prints `request`, `repo`, `about`, `where`, `text`, `next_step`; `common-ground reply <id> "…"` shows under the request (waiting → working → answered, live over the WebSocket). The top bar shows whether an agent is listening. Ctrl-C stops the editor within a second even while an agent polls. Requests live in memory, for as long as the editor runs.
 
 ## After slice 1
 

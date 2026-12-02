@@ -52,3 +52,25 @@ export async function postEdit(edit: Edit): Promise<EditResult> {
   if (!r.ok) throw new ApiFailure(body as ApiError);
   return body as EditResult;
 }
+
+export type AgentRequest = {
+  id: string;
+  text: string;
+  node_id: string | null;
+  status: "waiting" | "working" | "answered";
+  replies: string[];
+};
+export type RequestBoard = { requests: AgentRequest[]; agents_listening: number };
+
+export const fetchRequests = () => get<RequestBoard>("/api/requests");
+
+export async function postRequest(text: string, node_id: string | null): Promise<{ id: string }> {
+  const r = await fetch("/api/requests", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text, node_id }),
+  });
+  const body = await r.json();
+  if (!r.ok) throw new ApiFailure(body as ApiError);
+  return body;
+}

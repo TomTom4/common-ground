@@ -41,3 +41,16 @@ for (const scheme of ["light", "dark"] as const) {
     await page.screenshot({ path: `../.lavish/add-${scheme}.png` });
   });
 }
+
+test("screenshot agent drawer", async ({ page, request }) => {
+  await page.setViewportSize({ width: 1100, height: 640 });
+  await page.emulateMedia({ colorScheme: "light" });
+  const url = "http://127.0.0.1:4400";
+  const { id } = await (await request.post(url + "/api/requests", { data: { text: "add a Redis cache in front of orders", node_id: "service:orders" } })).json();
+  await request.get(url + "/api/requests/next?timeout=1");
+  await request.post(`${url}/api/requests/${id}/reply`, { data: { text: "Added infra/cache.tf (Memorystore, small) and CACHE_URL on orders." } });
+  await page.goto(url);
+  await page.getByRole("button", { name: "Agent", exact: true }).click();
+  await settle(page);
+  await page.screenshot({ path: "../.lavish/agent-light.png" });
+});

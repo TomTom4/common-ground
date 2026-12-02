@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Background, BackgroundVariant, Controls, ReactFlow, type Connection } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { AlertTriangle, Moon, Plus, Sun, X } from "lucide-react";
-import { ApiFailure, fetchConfig, fetchGraph, type ApiError, type Graph, type ProjectConfig } from "@/api";
+import { ApiFailure, fetchConfig, fetchGraph, fetchRequests, type ApiError, type Graph, type ProjectConfig, type RequestBoard } from "@/api";
+import { AgentButton, AgentDrawer } from "@/agent";
 import { defaultEdgeOptions, edgeTypes, nodeTypes } from "@/canvas";
 import { layoutGraph, type LaidOut } from "@/layout";
 import { AddDialog, ConceptPanel, useEdit } from "@/editor";
@@ -20,6 +21,11 @@ export default function App() {
   const [error, setError] = useState<ApiError | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const [agentOpen, setAgentOpen] = useState(false);
+  const [board, setBoard] = useState<RequestBoard>({ requests: [], agents_listening: 0 });
+  const loadBoard = useCallback(() => {
+    fetchRequests().then(setBoard).catch(() => {});
+  }, []);
   const level = 1;
 
   const loadGraph = useCallback(() => {
@@ -34,9 +40,10 @@ export default function App() {
   useEffect(() => {
     fetchConfig().then(setConfig);
     loadGraph();
-  }, [loadGraph]);
+    loadBoard();
+  }, [loadGraph, loadBoard]);
 
-  useGraphEvents(loadGraph);
+  useGraphEvents(loadGraph, loadBoard);
 
   const canvasEdit = useEdit(loadGraph);
   const [laid, setLaid] = useState<LaidOut>({ nodes: [], edges: [] });
@@ -86,6 +93,7 @@ export default function App() {
         <span className="text-sm text-muted-foreground">›</span>
         <span className="text-sm text-muted-foreground">{`Level ${level} · ${LEVEL_NAMES[level]}`}</span>
         <div className="ml-auto flex items-center gap-2">
+          <AgentButton listening={board.agents_listening > 0} onClick={() => setAgentOpen((o) => !o)} />
           <Button size="sm" onClick={() => setAdding(true)}>
             <Plus />
             Add
@@ -135,6 +143,10 @@ export default function App() {
               </Button>
             )}
           </div>
+        )}
+
+        {agentOpen && (
+          <AgentDrawer board={board} about={concept} onClose={() => setAgentOpen(false)} onSent={loadBoard} />
         )}
 
         {concept && graph && (

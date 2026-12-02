@@ -10,8 +10,10 @@ const emptyRepo = (repo: string) =>
   `rm -rf ${repo} && mkdir -p ${repo} && printf 'provider = "gcp"\\n' > ${repo}/common-ground.toml`;
 const gcpRepo = (repo: string) => `rm -rf ${repo} && cp -R ../tests/fixtures/gcp_basic ${repo}`;
 
+// Running-editor records go here, not in the user's cache; e2e tests run `poll` with the same folder.
+export const STATE_DIR = "test-results/state";
 const serve = (port: number, repo: string) =>
-  `uv run --project .. common-ground open ${repo} --no-browser --port ${port}`;
+  `COMMON_GROUND_STATE_DIR=${STATE_DIR} uv run --project .. common-ground open ${repo} --no-browser --port ${port}`;
 
 export default defineConfig({
   testDir: "e2e",

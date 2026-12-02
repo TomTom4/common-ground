@@ -1,9 +1,11 @@
 import { useEffect, useRef } from "react";
 
-/** Calls `onChange` whenever the server says the graph changed on disk. Reconnects with backoff. */
-export function useGraphEvents(onChange: () => void) {
+/** Server pushes: the graph changed on disk, or the agent requests changed. Reconnects with backoff. */
+export function useGraphEvents(onChange: () => void, onRequests?: () => void) {
   const callback = useRef(onChange);
   callback.current = onChange;
+  const requests = useRef(onRequests);
+  requests.current = onRequests;
 
   useEffect(() => {
     let socket: WebSocket | null = null;
@@ -17,7 +19,9 @@ export function useGraphEvents(onChange: () => void) {
       socket.onmessage = (e) => {
         retry = 500;
         try {
-          if (JSON.parse(e.data).type === "graph_changed") callback.current();
+          const type = JSON.parse(e.data).type;
+          if (type === "graph_changed") callback.current();
+          if (type === "requests_changed") requests.current?.();
         } catch {}
       };
       socket.onclose = () => {
