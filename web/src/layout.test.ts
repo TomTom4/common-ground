@@ -35,11 +35,12 @@ const GRAPH: Graph = {
 };
 
 describe("zones", () => {
-  test("users reach: static sites and public services; apps: internal services; then data & third parties", () => {
+  test("users reach: what renders UI for a person; every other service is an app", () => {
     const zone = (id: string) => zoneOf(GRAPH.nodes.find((n) => n.id === id)!);
     expect(zone("static_site:web")).toBe(0);
-    expect(zone("service:orders")).toBe(0);
-    expect(zone("service:billing")).toBe(1);
+    expect(zone("service:orders")).toBe(1); // public, but an API: browsers call it through the site
+    expect(zone("service:billing")).toBe(1); // serves UI, but internal: nobody reaches it
+    expect(zoneOf(node("service", "shop", { exposure: "public", ui: "ssr" }))).toBe(0);
     expect(zone("database:main")).toBe(2);
     expect(zone("third_party:stripe")).toBe(2);
   });
@@ -78,8 +79,8 @@ describe("layout", async () => {
   test("left to right: each zone starts right of the previous one", () => {
     const right = (ids: string[]) => Math.max(...ids.map((id) => box(id).x + CARD.width));
     const left = (ids: string[]) => Math.min(...ids.map((id) => box(id).x));
-    expect(right(["static_site:web", "service:orders"])).toBeLessThan(left(["service:billing", "service:api", "service:pricing"]));
-    expect(right(["service:billing", "service:api", "service:pricing"])).toBeLessThan(
+    expect(right(["static_site:web"])).toBeLessThan(left(["service:orders", "service:billing", "service:api", "service:pricing"]));
+    expect(right(["service:orders", "service:billing", "service:api", "service:pricing"])).toBeLessThan(
       left(["database:main", "database:analytics", "third_party:stripe", "third_party:sendgrid"]),
     );
   });

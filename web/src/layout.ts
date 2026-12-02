@@ -20,9 +20,11 @@ export type ZoneData = { label: string; width: number; height: number };
 export type RoutedData = { points: Point[]; label?: LabelBox; relation: ConceptRelation };
 export type LaidOut = { nodes: Node<ConceptData | ZoneData>[]; edges: Edge<RoutedData>[] };
 
+/** Users reach = what renders UI for a person: static sites, and public services that serve HTML.
+ *  Every other service is an app, public APIs included (browsers reach them through a UI). */
 export function zoneOf(c: ConceptNode): number {
   if (c.kind === "static_site") return 0;
-  if (c.kind === "service") return c.props.exposure === "public" ? 0 : 1;
+  if (c.kind === "service") return c.props.exposure === "public" && c.props.ui === "ssr" ? 0 : 1;
   return 2;
 }
 
