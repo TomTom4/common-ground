@@ -16,7 +16,8 @@ HAS_TERRAFORM = shutil.which("terraform") is not None
 
 def shape(repo):
     g = extract(repo)
-    nodes = {n.id: dict(n.props) for n in g.nodes_at(1)}
+    # the image is cloud-specific (each cloud has its own placeholder): checked on its own below
+    nodes = {n.id: {k: v for k, v in n.props.items() if k != "image"} for n in g.nodes_at(1)}
     links = {(r.source, r.target): r.props["access"] for n in g.nodes_at(1) for r in g.relations_from(n.id)
              if r.kind == "link"}
     return nodes, links
@@ -214,3 +215,54 @@ def test_static_site_skeletons_read_back_in_typescript(empty, framework, entry):
     assert (folder / "tsconfig.json").exists()  # TypeScript by default
     assert '"typescript"' in (folder / "package.json").read_text()
     assert "/config.json" in "".join(p.read_text() for p in (folder / "src").rglob("*.*"))
+
+
+# ---- service image -----------------------------------------------------------
+
+PLACEHOLDER = {"gcp": "us-docker.pkg.dev/cloudrun/container/hello",
+               "aws": "public.ecr.aws/docker/library/nginx:latest"}
+
+
+def provider_of(repo):
+    return "aws" if 'provider = "aws"' in (repo / CONFIG_FILE).read_text() else "gcp"
+
+
+def image(repo, service="orders"):
+    return extract(repo).get(f"service:{service}").props["image"]
+
+
+def test_new_service_runs_the_placeholder_until_given_an_image(empty):
+    apply(empty, AddService("orders", framework="fastapi"))
+    assert image(empty) == PLACEHOLDER[provider_of(empty)]
+
+
+def test_add_service_with_its_ci_image(empty):
+    apply(empty, AddService("orders", framework="fastapi", image="europe-docker.pkg.dev/acme/orders:1.4.2"))
+    assert image(empty) == "europe-docker.pkg.dev/acme/orders:1.4.2"
+    fmt_clean(empty)
+
+
+def test_set_image_on_a_generated_service(empty):
+    apply(empty, AddService("orders", framework="fastapi"))
+    apply(empty, SetStack("service:orders", {"image": "123456789.dkr.ecr.eu-west-1.amazonaws.com/orders@sha256:abc"}))
+    assert image(empty) == "123456789.dkr.ecr.eu-west-1.amazonaws.com/orders@sha256:abc"
+    fmt_clean(empty)
+
+
+@pytest.mark.parametrize("fixture", ["gcp_basic", "aws_basic"])
+def test_set_image_on_a_hand_written_service(fixture, tmp_path):
+    repo = tmp_path / "r"
+    shutil.copytree(FIXTURES / fixture, repo)
+    before = (repo / "infra" / "services.tf").read_text()
+    apply(repo, SetStack("service:billing", {"image": "acme/billing:2.0.0"}))
+    assert image(repo, "billing") == "acme/billing:2.0.0"
+    assert image(repo, "orders") != "acme/billing:2.0.0"  # only billing's image changed
+    after = (repo / "infra" / "services.tf").read_text()
+    assert len(after.splitlines()) == len(before.splitlines())  # a value swap, nothing else
+
+
+@pytest.mark.parametrize("bad", ["", "has space:1", 'quote"d', "${var.image}", "UPPER/Case:1"])
+def test_invalid_image_is_refused(empty, bad):
+    with pytest.raises(EditError) as e:
+        apply(empty, AddService("orders", framework="fastapi", image=bad))
+    assert e.value.code == "INVALID_VALUE"

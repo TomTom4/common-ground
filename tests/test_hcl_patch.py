@@ -238,3 +238,25 @@ def test_remove_attribute_line():
 def test_remove_attribute_in_second_locals_block():
     src = 'locals {\n  a = 1\n}\n\nlocals {\n  b = 2\n}\n'
     assert HclDocument(src).remove_attribute(("locals",), "b").text == 'locals {\n  a = 1\n}\n\nlocals {\n}\n'
+
+
+class TestReplaceInAttribute:
+    SRC = (
+        'resource "aws_ecs_task_definition" "orders" {\n'
+        '  family = "orders"\n'
+        '  container_definitions = jsonencode([{\n'
+        '    name  = "orders"\n'
+        '    image = "acme/orders:1" # pinned by CI\n'
+        '  }])\n'
+        '}\n'
+    )
+    TASK = ("resource", "aws_ecs_task_definition", "orders")
+
+    def test_swaps_one_value_inside_an_expression_and_keeps_the_rest(self):
+        out = HclDocument(self.SRC).replace_in_attribute(
+            self.TASK, "container_definitions", r'(\bimage\s*=\s*)"[^"]*"', r'\1"acme/orders:2"').text
+        assert out == self.SRC.replace('"acme/orders:1"', '"acme/orders:2"')
+
+    def test_no_match_is_a_patch_error(self):
+        with pytest.raises(PatchError):
+            HclDocument(self.SRC).replace_in_attribute(self.TASK, "container_definitions", r"nope", "x")

@@ -105,6 +105,18 @@ test.describe("on an existing GCP repo", () => {
     expect(readFileSync(join(EDIT_GCP_REPO, "infra", "services.tf"), "utf8")).toMatch(/INGRESS_TRAFFIC_INTERNAL_ONLY/);
   });
 
+  test("set the image CI pushes, from the panel", async ({ page }) => {
+    await page.goto(EDIT_GCP_URL);
+    await card(page, "billing").click();
+    const panel = page.getByRole("complementary", { name: "Edit billing" });
+    await panel.getByLabel("Image").fill("europe-docker.pkg.dev/acme/billing:2.0.0");
+    await panel.getByRole("button", { name: "Save" }).click();
+
+    await expect.poll(() => readFileSync(join(EDIT_GCP_REPO, "infra", "services.tf"), "utf8")).toContain(
+      'image = "europe-docker.pkg.dev/acme/billing:2.0.0"');
+    await expect(panel.getByRole("button", { name: "Save" })).toBeDisabled(); // re-read: nothing left to save
+  });
+
   test("switch a link to read-only", async ({ page }) => {
     await page.goto(EDIT_GCP_URL);
     await card(page, "orders").click();

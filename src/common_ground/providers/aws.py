@@ -82,6 +82,7 @@ def to_graph(resources: list[Resource], locals_: dict[str, tuple[Any, str]], rep
                 "min_instances": int(scaling.body.get("min_capacity", desired)) if scaling else desired,
                 "max_instances": int(scaling.body.get("max_capacity", desired)) if scaling else desired,
                 "ui": detect_ui(repo / config.paths.services / r.label),
+                "image": _image(by_key.get((TASK, r.label))),
             },
             [SourceRef(r.path, r.address)],
         ))
@@ -109,6 +110,14 @@ def to_graph(resources: list[Resource], locals_: dict[str, tuple[Any, str]], rep
     envs = {r.label: _env_vars(r.label, by_key.get((TASK, r.label)), locals_) for r in services}
     add_app_relations(graph, envs, configs, SERVICE, secrets)
     return graph
+
+
+_IMAGE = r'(\bimage\s*=\s*)"([^"]*)"'
+
+
+def _image(task: Resource | None) -> str:
+    m = re.search(_IMAGE, str(task.body.get("container_definitions", ""))) if task else None
+    return m.group(2) if m else ""
 
 
 def _secret_of(value: str) -> str | None:
@@ -196,8 +205,11 @@ variable "subnets" {{
 '''
 
 
-def render_service(name: str, exposure: str, min_instances: int, max_instances: int, region: str) -> str:
+def render_service(name: str, exposure: str, min_instances: int, max_instances: int, region: str,
+                   image: str = PLACEHOLDER_IMAGE) -> str:
     public = "true" if exposure == "public" else "false"
+    todo = (f"  # TODO: build services/{name} and push it, then use that image.\n"
+            if image == PLACEHOLDER_IMAGE else "")
     return f'''\
 resource "{SERVICE}" "{name}" {{
   name            = "{name}"
@@ -218,10 +230,9 @@ resource "{TASK}" "{name}" {{
   cpu                      = 256
   memory                   = 512
 
-  # TODO: build services/{name} and push it, then use that image.
-  container_definitions = jsonencode([{{
+{todo}  container_definitions = jsonencode([{{
     name        = "{name}"
-    image       = "{PLACEHOLDER_IMAGE}"
+    image       = "{image}"
     environment = [for k, v in local.{env_local(name)} : {{ name = k, value = v }}]
     secrets     = [for k, v in local.{secrets_local(name)} : {{ name = k, valueFrom = v }}]
   }}])
@@ -272,6 +283,10 @@ def patch_scaling(doc, name: str, min_instances: int | None, max_instances: int 
         if value is not None:
             doc = doc.set_attribute(("resource", SCALING, name), attr, str(int(value)))
     return doc
+
+
+def patch_image(doc, name: str, image: str):
+    return doc.replace_in_attribute(("resource", TASK, name), "container_definitions", _IMAGE, rf'\g<1>"{image}"')
 
 
 def patch_size(doc, name: str, size: str):

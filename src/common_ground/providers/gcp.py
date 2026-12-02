@@ -37,6 +37,7 @@ def _service(r: Resource, repo: Path, config: Config) -> Node:
             "min_instances": int(scaling.get("min_instance_count", _DEFAULT_MIN)),
             "max_instances": int(scaling.get("max_instance_count", _DEFAULT_MAX)),
             "ui": detect_ui(repo / config.paths.services / r.label),
+            "image": unquote(block(r.body, "template", "containers").get("image", '""')),
         },
         [SourceRef(r.path, r.address)],
     )
@@ -192,7 +193,10 @@ def service_file(name: str) -> str:
     return f"{name}.tf"
 
 
-def render_service(name: str, exposure: str, min_instances: int, max_instances: int, region: str) -> str:
+def render_service(name: str, exposure: str, min_instances: int, max_instances: int, region: str,
+                   image: str = PLACEHOLDER_IMAGE) -> str:
+    todo = (f"      # TODO: build services/{name} and push it, then use that image.\n"
+            if image == PLACEHOLDER_IMAGE else "")
     return f'''\
 resource "{SERVICE}" "{name}" {{
   name     = "{name}"
@@ -206,8 +210,7 @@ resource "{SERVICE}" "{name}" {{
     }}
 
     containers {{
-      # TODO: build services/{name} and push it, then use that image.
-      image = "{PLACEHOLDER_IMAGE}"
+{todo}      image = "{image}"
     }}
   }}
 }}
@@ -238,6 +241,10 @@ def patch_scaling(doc, name: str, min_instances: int | None, max_instances: int 
         if value is not None:
             doc = doc.set_attribute(_svc(name) + ("template", "scaling"), attr, str(int(value)))
     return doc
+
+
+def patch_image(doc, name: str, image: str):
+    return doc.set_attribute(_containers(name), "image", f'"{image}"')
 
 
 def patch_size(doc, name: str, size: str):

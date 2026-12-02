@@ -59,7 +59,8 @@ class TestApi:
 
     def test_config_endpoint(self, repo, static):
         r = client(repo, static).get("/api/config")
-        assert r.json() == {"repo": repo.name, "provider": "gcp", "region": "europe-west1"}
+        assert r.json() == {"repo": repo.name, "provider": "gcp", "region": "europe-west1",
+                            "placeholder_image": "us-docker.pkg.dev/cloudrun/container/hello"}
 
     def test_unknown_api_route_is_404_not_index(self, repo, static):
         assert client(repo, static).get("/api/nope").status_code == 404

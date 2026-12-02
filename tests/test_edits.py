@@ -89,7 +89,8 @@ class TestAddService:
         ]
         node = extract(empty).get("service:orders")
         assert node.props == {"framework": "fastapi", "exposure": "public",
-                              "min_instances": 0, "max_instances": 3, "ui": "none"}
+                              "min_instances": 0, "max_instances": 3, "ui": "none",
+                              "image": "us-docker.pkg.dev/cloudrun/container/hello"}  # until you set yours
 
     def test_generated_fastapi_app_answers_health(self, empty):
         import runpy

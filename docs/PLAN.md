@@ -84,6 +84,7 @@ Each step starts with a failing test.
     - **Known gaps:** a site's `config.json` written inline (`jsonencode({...})`) is read but not editable (Common Ground writes `jsonencode(local.<site>_config)`); hand-written AWS ECS tasks without a `<name>_secrets` local can't get a third party (`UNSUPPORTED_LAYOUT`); no IAM for reading secrets, no CDN or custom domain in front of the bucket yet.
     - **Site frameworks:** vanilla, React, Vue, in TypeScript by default (Vite; each skeleton installs, type-checks and builds).
     - **Later (asked by the user):** a generic way to set up config (env vars, settings) beyond third parties; choosing a static site's hosting: bucket, or nginx in Docker on a VM.
+8c. **Service image** (½ day). ✅ Done. `image` is a service stack prop: the image your CI pushes, set in the Add dialog or the panel (GCP: `containers.image`; AWS: `image` inside the task's `container_definitions`, swapped in place). Without one, a service runs the cloud's sample image and its card says "sample image". Building the image from the generated Dockerfile (CI workflow + registry) is level 2.
 9. **CLI and agent loop** (1 day). Red: `open` starts a single server; `poll` returns the queued open-ended edits; `reply` sends a reply to the UI. Green: CLI.
 
 ## After slice 1

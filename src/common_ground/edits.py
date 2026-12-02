@@ -48,6 +48,7 @@ class AddService:
     exposure: str = "internal"
     min_instances: int = 0
     max_instances: int = 3
+    image: str | None = None  # the image your CI pushes; None runs the provider's sample image
 
 
 @dataclass(frozen=True)
@@ -120,7 +121,7 @@ Edit = (AddDatabase | AddService | Link | Unlink | SetStack | Remove
 # Changing these would mean rewriting app code or migrating data: not an infra edit.
 _IMMUTABLE = {Kind.SERVICE: {"framework"}, Kind.DATABASE: {"engine"},
               Kind.STATIC_SITE: {"framework"}, Kind.THIRD_PARTY: set()}
-_SETTABLE = {Kind.SERVICE: {"exposure", "min_instances", "max_instances"}, Kind.DATABASE: {"size"},
+_SETTABLE = {Kind.SERVICE: {"exposure", "min_instances", "max_instances", "image"}, Kind.DATABASE: {"size"},
              Kind.STATIC_SITE: set(), Kind.THIRD_PARTY: set()}
 
 
@@ -150,6 +151,21 @@ def _check_name(name: str) -> None:
 def _check_choice(field_name: str, value: str, allowed: tuple[str, ...]) -> None:
     if value not in allowed:
         raise EditError("INVALID_VALUE", f"{field_name}={value!r}; allowed: {', '.join(allowed)}")
+
+
+_REPO = re.compile(r"^[a-z0-9]+(?:[._\-/:][a-z0-9]+)*$")  # registry host[:port]/path, lowercase
+_TAG = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.\-]{0,127}$")
+_DIGEST = re.compile(r"^sha256:[a-f0-9]+$")
+
+
+def _check_image(image: str) -> None:
+    """A container image reference: repo[:tag][@sha256:digest]."""
+    ref, _, digest = image.partition("@")
+    slash = ref.rfind("/")
+    colon = ref.rfind(":")
+    repo, tag = (ref[:colon], ref[colon + 1:]) if colon > slash else (ref, "")
+    if not (_REPO.match(repo) and (not tag or _TAG.match(tag)) and (not digest or _DIGEST.match(digest))):
+        raise EditError("INVALID_VALUE", f"image={image!r}: expected registry/path/name[:tag][@sha256:digest], lowercase path")
 
 
 def _check_new(graph: ConceptGraph, node_id: str) -> None:
@@ -210,8 +226,11 @@ def _plan_add_service(e: AddService, graph: ConceptGraph, repo: Path, config: Co
     _check_choice("framework", e.framework, skeletons.FRAMEWORKS)
     _check_choice("exposure", e.exposure, EXPOSURES)
     _check_scaling(e.min_instances, e.max_instances)
+    if e.image is not None:
+        _check_image(e.image)
     _check_new(graph, f"{Kind.SERVICE}:{e.name}")
     prov = _prov(config)
+    image = e.image or prov.PLACEHOLDER_IMAGE
     rel = f"{config.paths.infra}/{prov.service_file(e.name)}"
     folder = f"{config.paths.services}/{e.name}"
     _check_free(repo, rel)
@@ -219,7 +238,7 @@ def _plan_add_service(e: AddService, graph: ConceptGraph, repo: Path, config: Co
 
     writes: dict[str, str | None] = {}
     _bootstrap(repo, config, writes)
-    writes[rel] = prov.render_service(e.name, e.exposure, e.min_instances, e.max_instances, config.region)
+    writes[rel] = prov.render_service(e.name, e.exposure, e.min_instances, e.max_instances, config.region, image)
     for sub, text in skeletons.render(e.framework, e.name).items():
         writes[f"{folder}/{sub}"] = text
 
@@ -228,7 +247,8 @@ def _plan_add_service(e: AddService, graph: ConceptGraph, repo: Path, config: Co
         Kind.SERVICE, e.name,
         {"framework": e.framework, "exposure": e.exposure,
          "min_instances": e.min_instances, "max_instances": e.max_instances,
-         "ui": "none"},  # skeletons serve JSON only
+         "ui": "none",  # skeletons serve JSON only
+         "image": image},
         [SourceRef(rel, f"{prov.SERVICE}.{e.name}")],
     ))
     return _Plan(writes, expected, [f"{folder}: {e.framework} skeleton with GET /health"])
@@ -323,6 +343,9 @@ def _plan_set_stack(e: SetStack, graph: ConceptGraph, repo: Path, config: Config
         _check_scaling(props["min_instances"], props["max_instances"])
         if "exposure" in e.props:
             doc = prov.patch_exposure(doc, node.name, props["exposure"])
+        if "image" in e.props:
+            _check_image(props["image"])
+            doc = prov.patch_image(doc, node.name, props["image"])
         doc = prov.patch_scaling(doc, node.name, e.props.get("min_instances"), e.props.get("max_instances"))
     else:
         _check_choice("size", props["size"], SIZES)

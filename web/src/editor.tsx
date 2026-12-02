@@ -94,6 +94,33 @@ function NumberField({ label: text, value, onChange }: { label: string; value: n
   );
 }
 
+function TextField({ label: text, value, placeholder, onChange }: { label: string; value: string; placeholder?: string; onChange: (v: string) => void }) {
+  return (
+    <Field label={text}>
+      {(id) => (
+        <input
+          id={id}
+          className={cn(control, "font-mono text-xs")}
+          value={value}
+          placeholder={placeholder}
+          spellCheck={false}
+          onChange={(e) => onChange(e.target.value.trim())}
+        />
+      )}
+    </Field>
+  );
+}
+
+const IMAGE_EXAMPLE = "ex: europe-docker.pkg.dev/acme/orders:1.4.2";
+
+function SampleImageNote() {
+  return (
+    <p className="rounded-md bg-site/10 px-3 py-2 text-xs text-foreground">
+      Runs the cloud's sample image, not your app. Set the image your CI pushes.
+    </p>
+  );
+}
+
 function ReadOnly({ label: text, value }: { label: string; value: string }) {
   return (
     <div className="flex flex-col gap-1.5">
@@ -125,6 +152,7 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
   const [exposure, setExposure] = useState("internal");
   const [min, setMin] = useState(0);
   const [max, setMax] = useState(3);
+  const [image, setImage] = useState("");
   const [engine, setEngine] = useState(ENGINES[0]);
   const [size, setSize] = useState(SIZES[0]);
 
@@ -138,7 +166,7 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
     e.preventDefault();
     const edit: Edit =
       kind === "service"
-        ? { op: "add_service", name, framework, exposure, min_instances: min, max_instances: max }
+        ? { op: "add_service", name, framework, exposure, min_instances: min, max_instances: max, ...(image ? { image } : {}) }
         : kind === "database"
           ? { op: "add_database", name, engine, size }
           : { op: "add_static_site", name, framework: siteFramework };
@@ -199,6 +227,8 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
               <NumberField label="Min instances" value={min} onChange={setMin} />
               <NumberField label="Max instances" value={max} onChange={setMax} />
             </div>
+            <TextField label="Image" value={image} placeholder={IMAGE_EXAMPLE} onChange={setImage} />
+            <p className="-mt-2 text-xs text-muted-foreground">Leave empty to start on the cloud's sample image.</p>
           </>
         )}
         {kind === "database" && (
@@ -235,7 +265,7 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
 // --- side panel -------------------------------------------------------------
 
 const SETTABLE: Record<ConceptNode["kind"], string[]> = {
-  service: ["exposure", "min_instances", "max_instances"],
+  service: ["exposure", "min_instances", "max_instances", "image"],
   database: ["size"],
   static_site: [],
   third_party: [],
@@ -254,7 +284,9 @@ function Heading({ children }: { children: ReactNode }) {
   return <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{children}</h3>;
 }
 
-export function ConceptPanel({ concept, graph, onClose, onDone }: { concept: ConceptNode; graph: Graph; onClose: () => void; onDone: () => void }) {
+export function ConceptPanel({ concept, graph, placeholderImage, onClose, onDone }: {
+  concept: ConceptNode; graph: Graph; placeholderImage?: string; onClose: () => void; onDone: () => void;
+}) {
   const { run, error, busy } = useEdit(onDone);
   const initial = Object.fromEntries(SETTABLE[concept.kind].map((k) => [k, concept.props[k]]));
   const [draft, setDraft] = useState<Record<string, unknown>>(initial);
@@ -293,6 +325,8 @@ export function ConceptPanel({ concept, graph, onClose, onDone }: { concept: Con
                 <NumberField label="Min instances" value={Number(draft.min_instances)} onChange={set("min_instances")} />
                 <NumberField label="Max instances" value={Number(draft.max_instances)} onChange={set("max_instances")} />
               </div>
+              <TextField label="Image" value={String(draft.image ?? "")} placeholder={IMAGE_EXAMPLE} onChange={set("image")} />
+              {concept.props.image === placeholderImage && <SampleImageNote />}
             </>
           )}
           {kind === "database" && (

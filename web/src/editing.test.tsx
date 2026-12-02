@@ -3,7 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import App from "./App";
 
-const CONFIG = { repo: "demo", provider: "gcp", region: "europe-west1" };
+const HELLO = "us-docker.pkg.dev/cloudrun/container/hello";
+const CONFIG = { repo: "demo", provider: "gcp", region: "europe-west1", placeholder_image: HELLO };
 const EMPTY = { level: 1, nodes: [], relations: [] };
 const FULL = {
   level: 1,
@@ -14,7 +15,7 @@ const FULL = {
       id: "service:orders",
       kind: "service",
       name: "orders",
-      props: { framework: "fastapi", exposure: "public", min_instances: 1, max_instances: 10 },
+      props: { framework: "fastapi", exposure: "public", min_instances: 1, max_instances: 10, image: "europe-docker.pkg.dev/acme/orders:1.4.2" },
       source_refs: [],
     },
   ],
@@ -299,4 +300,50 @@ test("a third party panel lists who uses it; remove drops it everywhere", async 
   expect(within(panel).getByText(/not managed/i)).toBeInTheDocument();
   await u.click(within(panel).getByRole("button", { name: "Remove stripe" }));
   expect(edits).toEqual([{ op: "remove", node_id: "third_party:stripe" }]);
+});
+
+// --- service image ----------------------------------------------------------------
+
+test("add a service with the image its CI pushes", async () => {
+  render(<App />);
+  const { u, dialog } = await openAddDialog();
+  const field = within(dialog).getByLabelText("Image");
+  expect(field).toHaveAttribute("placeholder", expect.stringMatching(/^ex: /));
+  await u.type(within(dialog).getByLabelText("Name"), "billing");
+  await u.type(field, "europe-docker.pkg.dev/acme/billing:2.0.0");
+  await u.click(within(dialog).getByRole("button", { name: "Create" }));
+  expect(edits).toEqual([{
+    op: "add_service", name: "billing", framework: "fastapi", exposure: "internal",
+    min_instances: 0, max_instances: 3, image: "europe-docker.pkg.dev/acme/billing:2.0.0",
+  }]);
+});
+
+test("change a service's image from its panel", async () => {
+  const { u, panel } = await openPanel("orders");
+  const field = within(panel).getByLabelText("Image");
+  expect(field).toHaveValue("europe-docker.pkg.dev/acme/orders:1.4.2");
+  await u.clear(field);
+  await u.type(field, "europe-docker.pkg.dev/acme/orders:1.5.0");
+  await u.click(within(panel).getByRole("button", { name: "Save" }));
+  expect(edits).toEqual([{ op: "set_stack", node_id: "service:orders", props: { image: "europe-docker.pkg.dev/acme/orders:1.5.0" } }]);
+});
+
+test("a service still on the sample image is flagged on its card and in its panel", async () => {
+  graph = {
+    ...FULL,
+    nodes: FULL.nodes.map((n) => (n.id === "service:orders" ? { ...n, props: { ...n.props, image: HELLO } } : n)),
+  };
+  render(<App />);
+  const card = (await screen.findByText("orders")).closest("[role=button]") as HTMLElement;
+  expect(within(card).getByText("sample image")).toBeInTheDocument();
+  await user().click(card);
+  const panel = screen.getByRole("complementary", { name: "Edit orders" });
+  expect(within(panel).getByText(/runs the cloud's sample image/i)).toBeInTheDocument();
+});
+
+test("a service with its own image has no flag", async () => {
+  graph = FULL;
+  render(<App />);
+  const card = (await screen.findByText("orders")).closest("[role=button]") as HTMLElement;
+  expect(within(card).queryByText("sample image")).not.toBeInTheDocument();
 });

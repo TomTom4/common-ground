@@ -7,7 +7,7 @@ export type ConceptNode = {
 };
 export type ConceptRelation = { kind: "link" | "call" | "use"; source: string; target: string; props: Record<string, unknown> };
 export type Graph = { level: number; nodes: ConceptNode[]; relations: ConceptRelation[] };
-export type ProjectConfig = { repo: string; provider: string; region: string };
+export type ProjectConfig = { repo: string; provider: string; region: string; placeholder_image: string };
 export type ApiError = { error: string; message: string };
 
 export class ApiFailure extends Error {
@@ -27,7 +27,7 @@ export const fetchConfig = () => get<ProjectConfig>("/api/config");
 export const fetchGraph = (level: number) => get<Graph>(`/api/graph?level=${level}`);
 
 export type Edit =
-  | { op: "add_service"; name: string; framework: string; exposure: string; min_instances: number; max_instances: number }
+  | { op: "add_service"; name: string; framework: string; exposure: string; min_instances: number; max_instances: number; image?: string }
   | { op: "add_database"; name: string; engine: string; size: string }
   // link/unlink take concept names ("orders"), the others take node ids ("service:orders")
   | { op: "link"; service: string; database: string; access: string }

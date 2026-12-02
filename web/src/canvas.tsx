@@ -66,6 +66,11 @@ export function ConceptCard({ data }: NodeProps<Node<ConceptData>>) {
       <div className="flex items-center gap-2">
         <span className={cn("size-2 shrink-0 rounded-full", style.dot)} />
         <span className="truncate font-semibold">{c.name}</span>
+        {c.kind === "service" && data.placeholderImage && c.props.image === data.placeholderImage && (
+          <span className="ml-auto shrink-0 rounded-full bg-site/15 px-2 py-0.5 text-[10px] font-medium text-foreground" title="Runs the cloud's sample image: set your own in the panel">
+            sample image
+          </span>
+        )}
         {c.props.ui === "ssr" && (
           <span className="ml-auto flex shrink-0 items-center gap-1 rounded-full bg-service/10 px-2 py-0.5 text-[10px] font-medium text-service" title="Renders HTML itself (server-side or hybrid)">
             <Monitor className="size-3" />

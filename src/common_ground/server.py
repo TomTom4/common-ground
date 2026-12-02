@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from common_ground.concepts import ConceptGraph, Node, Relation
 from common_ground.config import CONFIG_FILE, ConfigError, load
-from common_ground import edits
+from common_ground import edits, providers
 from common_ground.extract import ExtractError, extract
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -137,7 +137,9 @@ def create_app(
     @app.get("/api/config")
     def config() -> dict[str, str]:
         c = load(repo)
-        return {"repo": repo.resolve().name, "provider": str(c.provider), "region": c.region}
+        return {"repo": repo.resolve().name, "provider": str(c.provider), "region": c.region,
+                # what a service runs until it gets its own image: the UI flags it
+                "placeholder_image": providers.get(c.provider).PLACEHOLDER_IMAGE}
 
     @app.get("/api/{rest:path}")
     def api_not_found(rest: str) -> JSONResponse:

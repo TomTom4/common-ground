@@ -195,6 +195,15 @@ class HclDocument:
                     return child
         raise BlockNotFound(f"{' '.join(path)} {attr}")
 
+    def replace_in_attribute(self, path: BlockPath, attr: str, pattern: str, repl: str) -> HclDocument:
+        """Regex-replace the first match inside one attribute's value (e.g. a key inside jsonencode)."""
+        value = self._find_attr(path, attr).children[-1]
+        text = self.text[value.meta.start_pos : value.meta.end_pos]
+        new, n = re.subn(pattern, repl, text, count=1)
+        if n == 0:
+            raise PatchError(f"{' '.join(path)} {attr}: nothing matches {pattern!r}")
+        return self._splice(value.meta.start_pos, value.meta.end_pos, new)
+
     def _object(self, path: BlockPath, attr: str) -> Tree:
         value = self._find_attr(path, attr).children[-1]
         objects = [c for c in value.children if isinstance(c, Tree) and c.data == "object"]

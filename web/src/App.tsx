@@ -51,9 +51,11 @@ export default function App() {
   const nodes = useMemo(
     () =>
       laid.nodes.map((n) =>
-        n.type === "concept" ? { ...n, data: { ...n.data, selected: n.id === selected, onSelect: setSelected } } : n,
+        n.type === "concept"
+          ? { ...n, data: { ...n.data, selected: n.id === selected, onSelect: setSelected, placeholderImage: config?.placeholder_image } }
+          : n,
       ),
-    [laid, selected],
+    [laid, selected, config],
   );
   const edges = useMemo(() => laid.edges.map((e) => ({ ...e, selected: e.source === selected })), [laid, selected]);
   const concept = graph?.nodes.find((n) => n.id === selected) ?? null;
@@ -140,6 +142,7 @@ export default function App() {
             key={`${concept.id}:${JSON.stringify(concept.props)}`}
             concept={concept}
             graph={graph}
+            placeholderImage={config?.placeholder_image}
             onClose={() => setSelected(null)}
             onDone={loadGraph}
           />

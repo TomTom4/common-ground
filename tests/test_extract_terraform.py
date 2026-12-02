@@ -27,10 +27,12 @@ def db(name, **props):
 def test_gcp_basic_golden():
     expected = ConceptGraph()
     expected.add(svc("orders", "services.tf", framework="fastapi", exposure="public",
-                     min_instances=1, max_instances=10, ui="none"))
+                     min_instances=1, max_instances=10, ui="none",
+                     image="europe-docker.pkg.dev/acme/orders:latest"))
     # Django with a templates/ folder renders HTML itself
     expected.add(svc("billing", "services.tf", framework="django", exposure="internal",
-                     min_instances=0, max_instances=100, ui="ssr"))
+                     min_instances=0, max_instances=100, ui="ssr",
+                     image="europe-docker.pkg.dev/acme/billing:latest"))
     expected.add(db("main", engine="postgres", size="medium"))
     expected.add(db("analytics", engine="mysql", size="small"))
     expected.add(Node.create(Kind.STATIC_SITE, "web", {"framework": "react"},
@@ -98,7 +100,8 @@ def test_invalid_hcl_is_a_typed_error_naming_the_file(repo):
 
 
 def _frozen(props):
-    return tuple(sorted((k, tuple(v) if isinstance(v, list) else v) for k, v in props.items()))
+    # the image names a cloud-specific registry: not part of what must match across clouds
+    return tuple(sorted((k, tuple(v) if isinstance(v, list) else v) for k, v in props.items() if k != "image"))
 
 
 def _shape(graph: ConceptGraph):
@@ -111,6 +114,12 @@ def _shape(graph: ConceptGraph):
 
 def test_aws_and_gcp_fixtures_give_the_same_concepts():
     assert _shape(extract(FIXTURES / "aws_basic")) == _shape(extract(FIXTURES / "gcp_basic"))
+
+
+def test_aws_image_comes_from_the_task_definition():
+    g = extract(FIXTURES / "aws_basic")
+    assert g.get("service:orders").props["image"] == "acme/orders:latest"
+    assert g.get("service:billing").props["image"] == "acme/billing:latest"
 
 
 def test_aws_source_refs_point_at_ecs_rds_s3_and_secrets_manager():

@@ -15,7 +15,7 @@ const ZONE_PAD = { x: 24, top: 44, bottom: 24 };
 
 export type Point = { x: number; y: number };
 export type LabelBox = { x: number; y: number; width: number; height: number; text: string };
-export type ConceptData = { concept: ConceptNode; selected?: boolean; onSelect?: (id: string) => void };
+export type ConceptData = { concept: ConceptNode; selected?: boolean; onSelect?: (id: string) => void; placeholderImage?: string };
 export type ZoneData = { label: string; width: number; height: number };
 export type RoutedData = { points: Point[]; label?: LabelBox; relation: ConceptRelation };
 export type LaidOut = { nodes: Node<ConceptData | ZoneData>[]; edges: Edge<RoutedData>[] };
