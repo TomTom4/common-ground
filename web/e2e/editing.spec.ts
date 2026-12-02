@@ -60,8 +60,36 @@ test.describe("from an empty repo", () => {
     await dragLink(page, "api", "cache");
 
     await expect(page.locator(".react-flow__edge")).toHaveCount(1);
-    await expect(page.locator(".react-flow__edge-text")).toHaveText("rw");
+    await expect(page.locator(".edge-label")).toHaveText("CACHE_DB_* · rw");
     expect(terraform(EDIT_EMPTY_REPO)).toContain("CACHE_DB_ACCESS");
+  });
+
+  test("add a static site, then drag from it to a service: it calls the service", async ({ page }) => {
+    await page.goto(EDIT_EMPTY_URL);
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "New concept" });
+    await dialog.getByText("Static site", { exact: true }).click();
+    await dialog.getByLabel("Name").fill("web");
+    await dialog.getByLabel("Framework").selectOption("react");
+    await dialog.getByRole("button", { name: "Create" }).click();
+    await expect(page.getByText("Static site · React")).toBeVisible();
+
+    await dragLink(page, "web", "api");
+    await expect(page.locator(".edge-label").filter({ hasText: "API_URL" })).toHaveCount(1);
+    expect(terraform(EDIT_EMPTY_REPO)).toMatch(/API_URL\s*=\s*google_cloud_run_v2_service\.api\.uri/);
+    expect(existsSync(join(EDIT_EMPTY_REPO, "sites", "web", "package.json"))).toBe(true);
+  });
+
+  test("use a third party from the service panel: env var from a vault secret", async ({ page }) => {
+    await page.goto(EDIT_EMPTY_URL);
+    await card(page, "api").click();
+    const panel = page.getByRole("complementary", { name: "Edit api" });
+    await panel.getByLabel("Third party").fill("stripe");
+    await panel.getByRole("button", { name: "Use" }).click();
+
+    await expect(card(page, "stripe")).toContainText("Third party · not managed");
+    await expect(page.locator(".edge-label").filter({ hasText: "STRIPE_API_KEY" })).toHaveCount(1);
+    expect(terraform(EDIT_EMPTY_REPO)).toContain('resource "google_secret_manager_secret" "stripe_api_key"');
   });
 });
 
@@ -82,7 +110,7 @@ test.describe("on an existing GCP repo", () => {
     await card(page, "orders").click();
     await page.getByLabel("Access to main").selectOption("ro");
 
-    await expect(page.locator(".react-flow__edge-text").filter({ hasText: "ro" })).toHaveCount(1);
+    await expect(page.locator(".edge-label").filter({ hasText: "MAIN_DB_* · ro" })).toHaveCount(1);
     expect(terraform(EDIT_GCP_REPO)).toMatch(/MAIN_DB_ACCESS[\s\S]*"ro"/);
   });
 

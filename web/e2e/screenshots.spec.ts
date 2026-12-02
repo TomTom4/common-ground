@@ -2,7 +2,7 @@ import { test, type Page } from "@playwright/test";
 
 /** Wait until edge labels are drawn and CSS transitions are over. */
 async function settle(page: Page) {
-  if (await page.locator(".react-flow__edge").count()) await page.locator(".react-flow__edge-text").first().waitFor();
+  if (await page.locator(".react-flow__edge").count()) await page.locator(".edge-label").first().waitFor();
   await page.waitForTimeout(400);
 }
 

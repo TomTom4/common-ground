@@ -33,7 +33,13 @@ export type Edit =
   | { op: "link"; service: string; database: string; access: string }
   | { op: "unlink"; service: string; database: string }
   | { op: "set_stack"; node_id: string; props: Record<string, unknown> }
-  | { op: "remove"; node_id: string };
+  | { op: "remove"; node_id: string }
+  | { op: "add_static_site"; name: string; framework: string }
+  // call/uncall take node ids; use/drop take names, like link
+  | { op: "call"; source: string; target: string }
+  | { op: "uncall"; source: string; target: string }
+  | { op: "use_third_party"; service: string; third_party: string }
+  | { op: "drop_third_party"; service: string; third_party: string };
 export type EditResult = { created: string[]; changed: string[]; deleted: string[]; notes: string[] };
 
 export async function postEdit(edit: Edit): Promise<EditResult> {

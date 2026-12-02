@@ -3,7 +3,8 @@ import { Background, BackgroundVariant, Controls, ReactFlow, type Connection } f
 import "@xyflow/react/dist/style.css";
 import { AlertTriangle, Moon, Plus, Sun, X } from "lucide-react";
 import { ApiFailure, fetchConfig, fetchGraph, type ApiError, type Graph, type ProjectConfig } from "@/api";
-import { layout, nodeTypes } from "@/canvas";
+import { defaultEdgeOptions, edgeTypes, nodeTypes } from "@/canvas";
+import { layoutGraph, type LaidOut } from "@/layout";
 import { AddDialog, ConceptPanel, useEdit } from "@/editor";
 import { useGraphEvents } from "@/events";
 import { useTheme } from "@/theme";
@@ -38,12 +39,39 @@ export default function App() {
   useGraphEvents(loadGraph);
 
   const canvasEdit = useEdit(loadGraph);
-  const { nodes, edges } = useMemo(() => (graph ? layout(graph, selected, setSelected) : { nodes: [], edges: [] }), [graph, selected]);
+  const [laid, setLaid] = useState<LaidOut>({ nodes: [], edges: [] });
+  useEffect(() => {
+    if (!graph) return;
+    let current = true;
+    layoutGraph(graph).then((l) => current && setLaid(l));
+    return () => {
+      current = false;
+    };
+  }, [graph]);
+  const nodes = useMemo(
+    () =>
+      laid.nodes.map((n) =>
+        n.type === "concept" ? { ...n, data: { ...n.data, selected: n.id === selected, onSelect: setSelected } } : n,
+      ),
+    [laid, selected],
+  );
+  const edges = useMemo(() => laid.edges.map((e) => ({ ...e, selected: e.source === selected })), [laid, selected]);
   const concept = graph?.nodes.find((n) => n.id === selected) ?? null;
   const nodeOf = (id: string | null) => graph?.nodes.find((n) => n.id === id);
   const kindOf = (id: string | null) => nodeOf(id)?.kind;
-  const canLink = (c: Connection | { source: string | null; target: string | null }) =>
-    kindOf(c.source) === "service" && kindOf(c.target) === "database";
+  // service -> database: a DB link; service or static site -> another service: a call
+  const connectionKind = (c: Connection | { source: string | null; target: string | null }) => {
+    const [s, t] = [kindOf(c.source), kindOf(c.target)];
+    if (s === "service" && t === "database") return "link";
+    if ((s === "service" || s === "static_site") && t === "service" && c.source !== c.target) return "call";
+    return null;
+  };
+  const canLink = (c: Connection | { source: string | null; target: string | null }) => connectionKind(c) !== null;
+  const connect = (c: Connection) => {
+    const kind = connectionKind(c);
+    if (kind === "link") canvasEdit.run({ op: "link", service: nodeOf(c.source)!.name, database: nodeOf(c.target)!.name, access: "rw" });
+    if (kind === "call") canvasEdit.run({ op: "call", source: c.source, target: c.target });
+  };
   const closeAdd = useCallback(() => setAdding(false), []);
   const shownError = error ?? canvasEdit.error;
 
@@ -74,15 +102,18 @@ export default function App() {
 
       <main className="relative flex-1">
         <ReactFlow
-          key={nodes.length}
+          key={laid.nodes.length}
           nodes={nodes}
           edges={edges}
           nodeTypes={nodeTypes}
+          edgeTypes={edgeTypes}
+          defaultEdgeOptions={defaultEdgeOptions}
           nodesConnectable
           nodesDraggable={false}
           isValidConnection={canLink}
-          onConnect={(c) => canLink(c) && canvasEdit.run({ op: "link", service: nodeOf(c.source)!.name, database: nodeOf(c.target)!.name, access: "rw" })}
+          onConnect={connect}
           onEdgeClick={(_, e) => setSelected(e.source)}
+          onNodeClick={(_, n) => n.type === "zone" && setSelected(null)}
           onPaneClick={() => setSelected(null)}
           fitView fitViewOptions={{ maxZoom: 1, padding: 0.3 }} proOptions={{ hideAttribution: true }}>
           <Background variant={BackgroundVariant.Lines} gap={20} color="var(--grid)" />
@@ -132,7 +163,9 @@ export default function App() {
       <footer className="flex h-8 items-center gap-4 border-t border-border bg-card px-4 text-xs text-muted-foreground">
         <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-service" />service</span>
         <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-database" />database</span>
-        <span className="ml-auto">Click to edit · drag from a service to a database to link</span>
+        <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-site" />static site</span>
+        <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-ext" />third party</span>
+        <span className="ml-auto">Click to edit · drag from an app to an app or a database to connect</span>
       </footer>
     </div>
   );

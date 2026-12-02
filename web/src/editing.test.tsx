@@ -141,7 +141,7 @@ test("saving a service sends only the changed stack props", async () => {
 
 test("a link's access can be changed, and it can be unlinked", async () => {
   const { u, panel } = await openPanel("orders");
-  const links = within(panel).getByRole("list", { name: "Links" });
+  const links = within(panel).getByRole("list", { name: "Databases" });
   await u.selectOptions(within(links).getByLabelText("Access to main"), "ro");
   await u.click(within(links).getByRole("button", { name: "Unlink main" }));
 
@@ -196,4 +196,103 @@ test("closing the panel deselects", async () => {
   const { u, panel } = await openPanel("main");
   await u.click(within(panel).getByRole("button", { name: "Close" }));
   expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
+});
+
+// --- static sites, calls, third parties --------------------------------------
+
+const APPS = {
+  level: 1,
+  nodes: [
+    { id: "service:billing", kind: "service", name: "billing", props: { framework: "django", exposure: "internal", min_instances: 0, max_instances: 3, ui: "ssr" }, source_refs: [] },
+    { id: "service:orders", kind: "service", name: "orders", props: { framework: "fastapi", exposure: "public", min_instances: 1, max_instances: 10, ui: "none" }, source_refs: [] },
+    { id: "service:pricing", kind: "service", name: "pricing", props: { framework: "fastapi", exposure: "internal", min_instances: 0, max_instances: 3, ui: "none" }, source_refs: [] },
+    { id: "static_site:web", kind: "static_site", name: "web", props: { framework: "react" }, source_refs: [] },
+    { id: "third_party:stripe", kind: "third_party", name: "stripe", props: {}, source_refs: [{ path: "infra/secrets.tf", address: "google_secret_manager_secret.stripe_api_key" }] },
+  ],
+  relations: [
+    { kind: "call", source: "static_site:web", target: "service:orders", props: { env: ["ORDERS_URL"] } },
+    { kind: "call", source: "service:orders", target: "service:billing", props: { env: ["BILLING_URL"] } },
+    { kind: "use", source: "service:billing", target: "third_party:stripe", props: { env: ["STRIPE_API_KEY"], secret: true } },
+  ],
+};
+
+async function openApps(name: string) {
+  graph = APPS;
+  render(<App />);
+  const u = user();
+  await u.click(await screen.findByText(name));
+  return { u, panel: screen.getByRole("complementary", { name: `Edit ${name}` }) };
+}
+
+test("add a static site with its framework", async () => {
+  render(<App />);
+  const { u, dialog } = await openAddDialog();
+  await u.click(within(dialog).getByRole("radio", { name: "Static site" }));
+  await u.type(within(dialog).getByLabelText("Name"), "web");
+  await u.selectOptions(within(dialog).getByLabelText("Framework"), "react");
+  await u.click(within(dialog).getByRole("button", { name: "Create" }));
+  expect(edits).toEqual([{ op: "add_static_site", name: "web", framework: "react" }]);
+});
+
+test("a service that renders HTML shows a serves UI badge", async () => {
+  graph = APPS;
+  render(<App />);
+  const billing = (await screen.findByText("billing")).closest("[role=button]")!;
+  expect(within(billing as HTMLElement).getByText("serves UI")).toBeInTheDocument();
+  const orders = screen.getByText("orders").closest("[role=button]")!;
+  expect(within(orders as HTMLElement).queryByText("serves UI")).not.toBeInTheDocument();
+});
+
+test("a service lists the apps it calls; stop calling one, call another", async () => {
+  const { u, panel } = await openApps("orders");
+  const calls = within(panel).getByRole("list", { name: "Calls" });
+  expect(within(calls).getByText("BILLING_URL")).toBeInTheDocument();
+  // a called app is not a database
+  const dbs = within(panel).getByRole("list", { name: "Databases" });
+  expect(within(dbs).queryByText("billing")).not.toBeInTheDocument();
+  await u.click(within(calls).getByRole("button", { name: "Stop calling billing" }));
+
+  const pick = within(panel).getByLabelText("Call an app");
+  // not itself, not an app it already calls
+  expect(within(pick).queryByRole("option", { name: "orders" })).not.toBeInTheDocument();
+  expect(within(pick).queryByRole("option", { name: "billing" })).not.toBeInTheDocument();
+  await u.selectOptions(pick, "service:pricing");
+  await u.click(within(panel).getByRole("button", { name: "Call" }));
+
+  expect(edits).toEqual([
+    { op: "uncall", source: "service:orders", target: "service:billing" },
+    { op: "call", source: "service:orders", target: "service:pricing" },
+  ]);
+});
+
+test("a service lists its third parties; drop one, use a new one", async () => {
+  const { u, panel } = await openApps("billing");
+  const tps = within(panel).getByRole("list", { name: "Third parties" });
+  expect(within(tps).getByText("STRIPE_API_KEY")).toBeInTheDocument();
+  await u.click(within(tps).getByRole("button", { name: "Stop using stripe" }));
+  await u.type(within(panel).getByLabelText("Third party"), "sendgrid");
+  await u.click(within(panel).getByRole("button", { name: "Use" }));
+
+  expect(edits).toEqual([
+    { op: "drop_third_party", service: "billing", third_party: "stripe" },
+    { op: "use_third_party", service: "billing", third_party: "sendgrid" },
+  ]);
+});
+
+test("a static site panel: framework read-only, calls, no stack to save", async () => {
+  const { u, panel } = await openApps("web");
+  expect(within(panel).getByText("React")).toBeInTheDocument();
+  expect(within(panel).queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
+  await u.selectOptions(within(panel).getByLabelText("Call an app"), "service:pricing");
+  await u.click(within(panel).getByRole("button", { name: "Call" }));
+  expect(edits).toEqual([{ op: "call", source: "static_site:web", target: "service:pricing" }]);
+});
+
+test("a third party panel lists who uses it; remove drops it everywhere", async () => {
+  const { u, panel } = await openApps("stripe");
+  const users = within(panel).getByRole("list", { name: "Used by" });
+  expect(within(users).getByText("billing")).toBeInTheDocument();
+  expect(within(panel).getByText(/not managed/i)).toBeInTheDocument();
+  await u.click(within(panel).getByRole("button", { name: "Remove stripe" }));
+  expect(edits).toEqual([{ op: "remove", node_id: "third_party:stripe" }]);
 });

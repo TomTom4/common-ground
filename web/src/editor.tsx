@@ -1,7 +1,7 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
-import { AlertTriangle, Trash2, X } from "lucide-react";
+import { AlertTriangle, Lock, Trash2, X } from "lucide-react";
 import { ApiFailure, postEdit, type ApiError, type ConceptNode, type Edit, type Graph } from "@/api";
-import { label } from "@/canvas";
+import { dotClass, label } from "@/canvas";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -107,7 +107,13 @@ function ReadOnly({ label: text, value }: { label: string; value: string }) {
 
 // --- add dialog -------------------------------------------------------------
 
-type Kind = "service" | "database";
+type Kind = "service" | "database" | "static_site";
+const KINDS: { kind: Kind; label: string }[] = [
+  { kind: "service", label: "Service" },
+  { kind: "database", label: "Database" },
+  { kind: "static_site", label: "Static site" },
+];
+export const SITE_FRAMEWORKS = ["html", "react"];
 
 export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const titleId = useId();
@@ -115,6 +121,7 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
   const [kind, setKind] = useState<Kind>("service");
   const [name, setName] = useState("");
   const [framework, setFramework] = useState(FRAMEWORKS[0]);
+  const [siteFramework, setSiteFramework] = useState(SITE_FRAMEWORKS[0]);
   const [exposure, setExposure] = useState("internal");
   const [min, setMin] = useState(0);
   const [max, setMax] = useState(3);
@@ -132,7 +139,9 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
     const edit: Edit =
       kind === "service"
         ? { op: "add_service", name, framework, exposure, min_instances: min, max_instances: max }
-        : { op: "add_database", name, engine, size };
+        : kind === "database"
+          ? { op: "add_database", name, engine, size }
+          : { op: "add_static_site", name, framework: siteFramework };
     if (await run(edit)) onClose();
   };
 
@@ -144,25 +153,25 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
         aria-labelledby={titleId}
         onSubmit={submit}
         onMouseDown={(e) => e.stopPropagation()}
-        className="flex w-full max-w-sm flex-col gap-4 rounded-[var(--radius)] border border-border bg-card p-5 shadow-lg"
+        className="flex w-full max-w-md flex-col gap-4 rounded-[var(--radius)] border border-border bg-card p-5 shadow-lg"
       >
         <h2 id={titleId} className="font-semibold">
           New concept
         </h2>
 
-        <fieldset className="grid grid-cols-2 gap-1 rounded-md bg-muted p-1">
+        <fieldset className="grid grid-cols-3 gap-1 rounded-md bg-muted p-1">
           <legend className="sr-only">Kind</legend>
-          {(["service", "database"] as const).map((k) => (
+          {KINDS.map(({ kind: k, label: text }) => (
             <label
               key={k}
               className={cn(
-                "flex cursor-pointer items-center justify-center gap-2 rounded px-3 py-1.5 text-sm",
+                "flex cursor-pointer items-center justify-center gap-2 rounded px-2 py-1.5 text-sm",
                 kind === k && "bg-card shadow-sm",
               )}
             >
               <input type="radio" name="kind" value={k} className="sr-only" checked={kind === k} onChange={() => setKind(k)} />
-              <span className={cn("size-2 rounded-full", k === "service" ? "bg-service" : "bg-database")} />
-              {k === "service" ? "Service" : "Database"}
+              <span className={cn("size-2 rounded-full", dotClass(k))} />
+              {text}
             </label>
           ))}
         </fieldset>
@@ -174,13 +183,13 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
               autoFocus
               className={control}
               value={name}
-              placeholder={kind === "service" ? "orders" : "main"}
+              placeholder={{ service: "orders", database: "main", static_site: "web" }[kind]}
               onChange={(e) => setName(e.target.value)}
             />
           )}
         </Field>
 
-        {kind === "service" ? (
+        {kind === "service" && (
           <>
             <div className="grid grid-cols-2 gap-3">
               <Select label="Framework" value={framework} options={FRAMEWORKS} onChange={setFramework} />
@@ -191,11 +200,20 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
               <NumberField label="Max instances" value={max} onChange={setMax} />
             </div>
           </>
-        ) : (
+        )}
+        {kind === "database" && (
           <div className="grid grid-cols-2 gap-3">
             <Select label="Engine" value={engine} options={ENGINES} onChange={setEngine} />
             <Select label="Size" value={size} options={SIZES} onChange={setSize} />
           </div>
+        )}
+        {kind === "static_site" && (
+          <>
+            <Select label="Framework" value={siteFramework} options={SITE_FRAMEWORKS} onChange={setSiteFramework} />
+            <p className="text-xs text-muted-foreground">
+              Client-side app served from a public bucket. It reads the URLs of the apps it calls from /config.json.
+            </p>
+          </>
         )}
 
         <ErrorNote error={error} />
@@ -222,13 +240,26 @@ const SETTABLE: Record<ConceptNode["kind"], string[]> = {
   third_party: [],
 };
 
+const KIND_NAME: Record<ConceptNode["kind"], string> = {
+  service: "service",
+  database: "database",
+  static_site: "static site",
+  third_party: "third party",
+};
+
+type Run = (e: Edit) => Promise<boolean>;
+
+function Heading({ children }: { children: ReactNode }) {
+  return <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{children}</h3>;
+}
+
 export function ConceptPanel({ concept, graph, onClose, onDone }: { concept: ConceptNode; graph: Graph; onClose: () => void; onDone: () => void }) {
   const { run, error, busy } = useEdit(onDone);
   const initial = Object.fromEntries(SETTABLE[concept.kind].map((k) => [k, concept.props[k]]));
   const [draft, setDraft] = useState<Record<string, unknown>>(initial);
   const set = (k: string) => (v: unknown) => setDraft((d) => ({ ...d, [k]: v }));
   const changed = Object.fromEntries(Object.entries(draft).filter(([k, v]) => v !== initial[k]));
-  const isService = concept.kind === "service";
+  const kind = concept.kind;
 
   return (
     <aside
@@ -237,41 +268,55 @@ export function ConceptPanel({ concept, graph, onClose, onDone }: { concept: Con
       className="absolute right-0 top-0 z-10 flex h-full w-80 flex-col gap-5 overflow-y-auto border-l border-border bg-card p-5 shadow-sm"
     >
       <div className="flex items-center gap-2">
-        <span className={cn("size-2.5 rounded-full", isService ? "bg-service" : "bg-database")} />
+        <span className={cn("size-2.5 rounded-full", dotClass(kind))} />
         <h2 className="font-semibold">{concept.name}</h2>
-        <span className="text-xs text-muted-foreground">{concept.kind}</span>
+        <span className="text-xs text-muted-foreground">{KIND_NAME[kind]}</span>
         <Button variant="ghost" size="icon" className="ml-auto" aria-label="Close" onClick={onClose}>
           <X />
         </Button>
       </div>
 
-      <section className="flex flex-col gap-3">
-        <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Stack</h3>
-        {isService ? (
-          <>
-            <ReadOnly label="Framework" value={label(concept.props.framework)} />
-            <Select label="Exposure" value={String(draft.exposure)} options={EXPOSURES} onChange={set("exposure")} />
-            <div className="grid grid-cols-2 gap-3">
-              <NumberField label="Min instances" value={Number(draft.min_instances)} onChange={set("min_instances")} />
-              <NumberField label="Max instances" value={Number(draft.max_instances)} onChange={set("max_instances")} />
-            </div>
-          </>
-        ) : (
-          <>
-            <ReadOnly label="Engine" value={label(concept.props.engine)} />
-            <Select label="Size" value={String(draft.size)} options={SIZES} onChange={set("size")} />
-          </>
-        )}
-        <Button
-          className="self-start"
-          disabled={busy || Object.keys(changed).length === 0}
-          onClick={() => run({ op: "set_stack", node_id: concept.id, props: changed })}
-        >
-          Save
-        </Button>
-      </section>
+      {kind === "third_party" ? (
+        <p className="text-sm text-muted-foreground">
+          Not managed by your infra: only the env vars pointing at it, and their vault secret, are.
+        </p>
+      ) : (
+        <section className="flex flex-col gap-3">
+          <Heading>Stack</Heading>
+          {kind === "service" && (
+            <>
+              <ReadOnly label="Framework" value={label(concept.props.framework)} />
+              {concept.props.ui === "ssr" && <ReadOnly label="UI" value="Serves HTML itself (server-side or hybrid)" />}
+              <Select label="Exposure" value={String(draft.exposure)} options={EXPOSURES} onChange={set("exposure")} />
+              <div className="grid grid-cols-2 gap-3">
+                <NumberField label="Min instances" value={Number(draft.min_instances)} onChange={set("min_instances")} />
+                <NumberField label="Max instances" value={Number(draft.max_instances)} onChange={set("max_instances")} />
+              </div>
+            </>
+          )}
+          {kind === "database" && (
+            <>
+              <ReadOnly label="Engine" value={label(concept.props.engine)} />
+              <Select label="Size" value={String(draft.size)} options={SIZES} onChange={set("size")} />
+            </>
+          )}
+          {kind === "static_site" && <ReadOnly label="Framework" value={label(concept.props.framework)} />}
+          {SETTABLE[kind].length > 0 && (
+            <Button
+              className="self-start"
+              disabled={busy || Object.keys(changed).length === 0}
+              onClick={() => run({ op: "set_stack", node_id: concept.id, props: changed })}
+            >
+              Save
+            </Button>
+          )}
+        </section>
+      )}
 
-      {isService && <Links service={concept} graph={graph} run={run} busy={busy} />}
+      {(kind === "service" || kind === "static_site") && <Calls source={concept} graph={graph} run={run} busy={busy} />}
+      {kind === "service" && <Links service={concept} graph={graph} run={run} busy={busy} />}
+      {kind === "service" && <ThirdParties service={concept} graph={graph} run={run} busy={busy} />}
+      {kind === "third_party" && <UsedBy concept={concept} graph={graph} />}
 
       <ErrorNote error={error} />
 
@@ -292,6 +337,115 @@ export function ConceptPanel({ concept, graph, onClose, onDone }: { concept: Con
   );
 }
 
+const envText = (props: Record<string, unknown>) => ((props.env as string[]) ?? []).join(", ");
+
+function Calls({ source, graph, run, busy }: { source: ConceptNode; graph: Graph; run: Run; busy: boolean }) {
+  const calls = graph.relations.filter((r) => r.kind === "call" && r.source === source.id);
+  const name = (id: string) => graph.nodes.find((n) => n.id === id)?.name ?? id;
+  const free = graph.nodes.filter((n) => n.kind === "service" && n.id !== source.id && !calls.some((r) => r.target === n.id));
+  const [target, setTarget] = useState("");
+  return (
+    <section className="flex flex-col gap-3">
+      <Heading>Calls</Heading>
+      <ul aria-label="Calls" className="flex flex-col gap-2">
+        {calls.length === 0 && <li className="text-sm text-muted-foreground">No app yet</li>}
+        {calls.map((r) => (
+          <li key={r.target} className="flex items-center gap-2">
+            <span className="size-2 rounded-full bg-service" />
+            <span className="text-sm">{name(r.target)}</span>
+            <span className="flex-1 truncate font-mono text-[11px] text-muted-foreground">{envText(r.props)}</span>
+            <Button variant="ghost" size="icon" aria-label={`Stop calling ${name(r.target)}`} disabled={busy}
+              onClick={() => run({ op: "uncall", source: source.id, target: r.target })}>
+              <X />
+            </Button>
+          </li>
+        ))}
+      </ul>
+      {free.length > 0 && (
+        <div className="flex items-center gap-2">
+          <select aria-label="Call an app" className={cn(control, "h-8 flex-1")} value={target} onChange={(e) => setTarget(e.target.value)}>
+            <option value="">App…</option>
+            {free.map((n) => (
+              <option key={n.id} value={n.id}>
+                {n.name}
+              </option>
+            ))}
+          </select>
+          <Button size="sm" variant="outline" disabled={busy || !target}
+            onClick={async () => {
+              if (await run({ op: "call", source: source.id, target })) setTarget("");
+            }}>
+            Call
+          </Button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function ThirdParties({ service, graph, run, busy }: { service: ConceptNode; graph: Graph; run: Run; busy: boolean }) {
+  const uses = graph.relations.filter((r) => r.kind === "use" && r.source === service.id);
+  const name = (id: string) => graph.nodes.find((n) => n.id === id)?.name ?? id;
+  const [draft, setDraft] = useState("");
+  return (
+    <section className="flex flex-col gap-3">
+      <Heading>Third parties</Heading>
+      <ul aria-label="Third parties" className="flex flex-col gap-2">
+        {uses.length === 0 && <li className="text-sm text-muted-foreground">None yet</li>}
+        {uses.map((r) => (
+          <li key={r.target} className="flex items-center gap-2">
+            <span className="size-2 rounded-full bg-ext" />
+            <span className="text-sm">{name(r.target)}</span>
+            <span className="flex flex-1 items-center gap-1 truncate font-mono text-[11px] text-muted-foreground">
+              {r.props.secret ? <Lock className="size-3 shrink-0" aria-label="from the vault" /> : null}
+              {envText(r.props)}
+            </span>
+            <Button variant="ghost" size="icon" aria-label={`Stop using ${name(r.target)}`} disabled={busy}
+              onClick={() => run({ op: "drop_third_party", service: service.name, third_party: name(r.target) })}>
+              <X />
+            </Button>
+          </li>
+        ))}
+      </ul>
+      <form
+        className="flex items-center gap-2"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          if (await run({ op: "use_third_party", service: service.name, third_party: draft })) setDraft("");
+        }}
+      >
+        <input aria-label="Third party" placeholder="stripe" className={cn(control, "h-8 flex-1")} value={draft} onChange={(e) => setDraft(e.target.value)} />
+        <Button type="submit" size="sm" variant="outline" disabled={busy || !draft}>
+          Use
+        </Button>
+      </form>
+      <p className="text-xs text-muted-foreground">Adds NAME_API_KEY, read from a secret in the vault.</p>
+    </section>
+  );
+}
+
+function UsedBy({ concept, graph }: { concept: ConceptNode; graph: Graph }) {
+  const uses = graph.relations.filter((r) => r.target === concept.id);
+  const name = (id: string) => graph.nodes.find((n) => n.id === id)?.name ?? id;
+  return (
+    <section className="flex flex-col gap-3">
+      <Heading>Used by</Heading>
+      <ul aria-label="Used by" className="flex flex-col gap-2">
+        {uses.map((r) => (
+          <li key={r.source} className="flex items-center gap-2">
+            <span className="size-2 rounded-full bg-service" />
+            <span className="text-sm">{name(r.source)}</span>
+            <span className="flex flex-1 items-center gap-1 truncate font-mono text-[11px] text-muted-foreground">
+              {r.props.secret ? <Lock className="size-3 shrink-0" aria-label="from the vault" /> : null}
+              {envText(r.props)}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 function SourceRefs({ concept }: { concept: ConceptNode }) {
   if (concept.source_refs.length === 0) return null;
   return (
@@ -306,7 +460,7 @@ function SourceRefs({ concept }: { concept: ConceptNode }) {
 }
 
 function Links({ service, graph, run, busy }: { service: ConceptNode; graph: Graph; run: (e: Edit) => Promise<boolean>; busy: boolean }) {
-  const linked = graph.relations.filter((r) => r.source === service.id);
+  const linked = graph.relations.filter((r) => r.kind === "link" && r.source === service.id);
   const name = (id: string) => graph.nodes.find((n) => n.id === id)?.name ?? id;
   const free = graph.nodes.filter((n) => n.kind === "database" && !linked.some((r) => r.target === n.id));
   const [target, setTarget] = useState("");
@@ -314,8 +468,8 @@ function Links({ service, graph, run, busy }: { service: ConceptNode; graph: Gra
 
   return (
     <section className="flex flex-col gap-3">
-      <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Links</h3>
-      <ul aria-label="Links" className="flex flex-col gap-2">
+      <Heading>Databases</Heading>
+      <ul aria-label="Databases" className="flex flex-col gap-2">
         {linked.length === 0 && <li className="text-sm text-muted-foreground">No database yet</li>}
         {linked.map((r) => (
           <li key={r.target} className="flex items-center gap-2">

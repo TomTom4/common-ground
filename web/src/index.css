@@ -16,6 +16,8 @@
   --primary-foreground: #ffffff;
   --service: #4f46e5;
   --database: #0d9488;
+  --site: #d97706;
+  --ext: #71717a;
   --grid: #eeeef2;
   --radius: 0.875rem;
 }
@@ -33,6 +35,8 @@
   --primary-foreground: #16181d;
   --service: #c6f432;
   --database: #a78bfa;
+  --site: #fbbf24;
+  --ext: #8a90a0;
   --grid: #1f222a;
 }
 
@@ -49,6 +53,8 @@
   --color-primary-foreground: var(--primary-foreground);
   --color-service: var(--service);
   --color-database: var(--database);
+  --color-site: var(--site);
+  --color-ext: var(--ext);
 }
 
 body {

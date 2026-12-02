@@ -1,5 +1,7 @@
-import { Handle, Position, type Edge, type Node, type NodeProps } from "@xyflow/react";
-import type { ConceptNode, Graph } from "@/api";
+import { BaseEdge, EdgeLabelRenderer, Handle, MarkerType, Position, type EdgeProps, type Edge, type Node, type NodeProps } from "@xyflow/react";
+import { Lock, Monitor } from "lucide-react";
+import type { ConceptNode } from "@/api";
+import type { ConceptData, Point, RoutedData, ZoneData } from "@/layout";
 import { cn } from "@/lib/utils";
 
 const LABELS: Record<string, string> = {
@@ -8,6 +10,12 @@ const LABELS: Record<string, string> = {
   unknown: "?",
   postgres: "Postgres",
   mysql: "MySQL",
+  html: "HTML",
+  react: "React",
+  vue: "Vue",
+  svelte: "Svelte",
+  angular: "Angular",
+  js: "JavaScript",
 };
 export const label = (v: unknown) => LABELS[String(v)] ?? String(v);
 
@@ -24,14 +32,23 @@ export function subtitle(c: ConceptNode): string {
   }
 }
 
-type Data = { concept: ConceptNode; selected?: boolean; onSelect?: (id: string) => void };
+const KIND_STYLE: Record<ConceptNode["kind"], { card: string; dot: string }> = {
+  service: { card: "rounded-[var(--radius)] border-service/60", dot: "bg-service" },
+  database: { card: "rounded-full border-database/60 px-5", dot: "bg-database" },
+  static_site: { card: "rounded-md border-site/70", dot: "bg-site" },
+  third_party: { card: "rounded-md border-dashed border-ext", dot: "bg-ext" },
+};
 
-// Links go from a service (bottom handle) to a database (top handle).
+export const dotClass = (kind: ConceptNode["kind"]) => KIND_STYLE[kind].dot;
+
+// Links go left to right: out of a card's right side, into the next card's left side.
 const handle = "!size-2.5 !border-2 !border-card";
+const canCall = (k: ConceptNode["kind"]) => k === "service" || k === "static_site";
+const canBeTarget = (k: ConceptNode["kind"]) => k !== "static_site";
 
-export function ConceptCard({ data }: NodeProps<Node<Data>>) {
+export function ConceptCard({ data }: NodeProps<Node<ConceptData>>) {
   const c = data.concept;
-  const isDb = c.kind === "database";
+  const style = KIND_STYLE[c.kind];
   return (
     <div
       role="button"
@@ -40,49 +57,91 @@ export function ConceptCard({ data }: NodeProps<Node<Data>>) {
       onClick={() => data.onSelect?.(c.id)}
       onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && data.onSelect?.(c.id)}
       className={cn(
-        "nopan min-w-40 cursor-pointer border bg-card px-3 py-2 shadow-sm hover:shadow-md",
-        isDb ? "rounded-full border-database/60 px-5" : "rounded-[var(--radius)] border-service/60",
+        "nopan flex h-full w-full cursor-pointer flex-col justify-center border bg-card px-3 shadow-sm hover:shadow-md",
+        style.card,
         data.selected && "ring-2 ring-ring ring-offset-2 ring-offset-background",
       )}
       title={c.source_refs.map((r) => `${r.path} · ${r.address}`).join("\n")}
     >
-      {c.kind !== "static_site" && <Handle type="target" position={Position.Top} className={cn(handle, isDb ? "!bg-database" : "!bg-service")} />}
+      {canBeTarget(c.kind) && <Handle type="target" position={Position.Left} className={cn(handle, style.dot.replace("bg-", "!bg-"))} />}
       <div className="flex items-center gap-2">
-        <span className={cn("size-2 rounded-full", isDb ? "bg-database" : "bg-service")} />
-        <span className="font-semibold">{c.name}</span>
+        <span className={cn("size-2 shrink-0 rounded-full", style.dot)} />
+        <span className="truncate font-semibold">{c.name}</span>
+        {c.props.ui === "ssr" && (
+          <span className="ml-auto flex shrink-0 items-center gap-1 rounded-full bg-service/10 px-2 py-0.5 text-[10px] font-medium text-service" title="Renders HTML itself (server-side or hybrid)">
+            <Monitor className="size-3" />
+            serves UI
+          </span>
+        )}
       </div>
-      <div className="mt-0.5 text-xs text-muted-foreground">{subtitle(c)}</div>
-      {(c.kind === "service" || c.kind === "static_site") && <Handle type="source" position={Position.Bottom} className={cn(handle, "!bg-service")} title="Drag to a database to link" />}
+      <div className="mt-0.5 truncate text-xs text-muted-foreground">{subtitle(c)}</div>
+      {canCall(c.kind) && (
+        <Handle type="source" position={Position.Right} className={cn(handle, style.dot.replace("bg-", "!bg-"))} title="Drag to an app or a database to connect" />
+      )}
     </div>
   );
 }
 
-export const nodeTypes = { concept: ConceptCard };
-
-/** Services on top, databases below: links read top-down. */
-export function layout(
-  graph: Graph,
-  selected: string | null = null,
-  onSelect?: (id: string) => void,
-): { nodes: Node<Data>[]; edges: Edge[] } {
-  // Stopgap until the left-to-right layout: one row per kind.
-  const rows = { static_site: 0, service: 1, database: 2, third_party: 3 } as const;
-  const counters = { static_site: 0, service: 0, database: 0, third_party: 0 };
-  const nodes = graph.nodes.map((concept) => ({
-    id: concept.id,
-    type: "concept",
-    position: { x: counters[concept.kind]++ * 240, y: rows[concept.kind] * 200 },
-    data: { concept, selected: concept.id === selected, onSelect },
-  }));
-  const edges = graph.relations.map((r) => ({
-    id: `${r.source}->${r.target}`,
-    source: r.source,
-    target: r.target,
-    label: String(r.props.access ?? (r.props.env as string[] | undefined)?.join(", ") ?? ""),
-    interactionWidth: 16,
-    style: { stroke: "var(--muted-foreground)" },
-    labelStyle: { fill: "var(--muted-foreground)", fontSize: 11 },
-    labelBgStyle: { fill: "var(--background)" },
-  }));
-  return { nodes, edges };
+export function ZoneCard({ data }: NodeProps<Node<ZoneData>>) {
+  return (
+    <div className="pointer-events-none h-full w-full rounded-2xl border-2 border-dashed border-muted-foreground/25 bg-background/80">
+      <div className="px-4 pt-3 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{data.label}</div>
+    </div>
+  );
 }
+
+/** Orthogonal path through ELK's points, with small rounded corners. */
+export function roundedPath(points: Point[], radius = 6): string {
+  if (points.length === 0) return "";
+  let d = `M ${points[0].x} ${points[0].y}`;
+  for (let i = 1; i < points.length - 1; i++) {
+    const [p, c, n] = [points[i - 1], points[i], points[i + 1]];
+    const r = Math.min(radius, Math.hypot(c.x - p.x, c.y - p.y) / 2, Math.hypot(n.x - c.x, n.y - c.y) / 2);
+    const before = { x: c.x - Math.sign(c.x - p.x) * r, y: c.y - Math.sign(c.y - p.y) * r };
+    const after = { x: c.x + Math.sign(n.x - c.x) * r, y: c.y + Math.sign(n.y - c.y) * r };
+    d += ` L ${before.x} ${before.y} Q ${c.x} ${c.y} ${after.x} ${after.y}`;
+  }
+  const last = points[points.length - 1];
+  return `${d} L ${last.x} ${last.y}`;
+}
+
+export function RoutedEdge({ id, data, markerEnd, selected }: EdgeProps<Edge<RoutedData>>) {
+  if (!data) return null;
+  const l = data.label;
+  const dashed = data.relation.kind === "use";
+  return (
+    <>
+      <BaseEdge
+        id={id}
+        path={roundedPath(data.points)}
+        markerEnd={markerEnd}
+        style={{
+          stroke: selected ? "var(--ring)" : "var(--muted-foreground)",
+          strokeWidth: selected ? 2 : 1.25,
+          strokeDasharray: dashed ? "5 4" : undefined,
+        }}
+      />
+      {l && (
+        <EdgeLabelRenderer>
+          <div
+            className="edge-label nodrag nopan pointer-events-none absolute flex items-center justify-center gap-1 whitespace-nowrap rounded bg-background px-1 font-mono text-[10px] leading-none text-muted-foreground"
+            style={{ left: l.x, top: l.y, width: l.width, height: l.height }}
+          >
+            {l.text.startsWith("🔒 ") ? (
+              <>
+                <Lock className="size-2.5" aria-label="from the vault" />
+                {l.text.slice(3)}
+              </>
+            ) : (
+              l.text
+            )}
+          </div>
+        </EdgeLabelRenderer>
+      )}
+    </>
+  );
+}
+
+export const nodeTypes = { concept: ConceptCard, zone: ZoneCard };
+export const edgeTypes = { routed: RoutedEdge };
+export const defaultEdgeOptions = { markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: "var(--muted-foreground)" } };
