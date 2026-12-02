@@ -87,6 +87,28 @@ Each step starts with a failing test.
 8c. **Service image** (½ day). ✅ Done. `image` is a service stack prop: the image your CI pushes, set in the Add dialog or the panel (GCP: `containers.image`; AWS: `image` inside the task's `container_definitions`, swapped in place). Without one, a service runs the cloud's sample image and its card says "sample image". Building the image from the generated Dockerfile (CI workflow + registry) is level 2.
 9. **CLI and agent loop** (1 day). ✅ Done. One editor per repo (a record in the user cache; a second `open` reuses it). The **Agent** drawer sends a request with the selected card; `common-ground poll` long-polls and prints `request`, `repo`, `about`, `where`, `text`, `next_step`; `common-ground reply <id> "…"` shows under the request (waiting → working → answered, live over the WebSocket). The top bar shows whether an agent is listening. Ctrl-C stops the editor within a second even while an agent polls. Requests live in memory, for as long as the editor runs.
 
+## Level 1 concepts, next (decided with the user)
+
+Each one is read from and written to Terraform on GCP and AWS, linked to apps by an env var, and tested like the rest.
+
+| Order | Concept | Zone | GCP | AWS | Link in code |
+|---|---|---|---|---|---|
+| 1 | **Cache** (Redis) | data & third parties | Memorystore (`google_redis_instance`) | ElastiCache (`aws_elasticache_cluster`) | `<NAME>_URL` |
+| 1 | **NoSQL database** | data & third parties | Firestore | DynamoDB | `<NAME>_DB_*`, rw/ro |
+| 1 | **Bucket** (files, uploads) | data & third parties | GCS | S3 | `<NAME>_BUCKET` + IAM read or read-write |
+| 2 | **Queue** (one consumer per message) | data & third parties | Cloud Tasks / Pub/Sub pull | SQS; Amazon MQ for RabbitMQ | `<NAME>_QUEUE_URL` |
+| 2 | **Worker** (long-running consumer, no URL) | apps | Cloud Run worker pool / service | ECS service, no load balancer | reads a queue |
+| 2 | **Job** (run to completion, on demand or cron) | apps | Cloud Run Jobs + Cloud Scheduler | ECS task + EventBridge Scheduler | |
+| 3 | **Pub/Sub topic** (fan-out) | data & third parties | Pub/Sub | SNS (+ SQS), EventBridge | `<NAME>_TOPIC` |
+| 4 | **Domain** (DNS) | new **edge** zone, left of users reach | Cloud DNS | Route 53 | record → gateway |
+| 4 | **Gateway** (reverse proxy), with a **CDN** toggle | edge | external HTTPS load balancer (+ Cloud CDN) | ALB (+ CloudFront) | route → service or site |
+| 5 | **API gateway** (keys, quotas, auth) | edge | API Gateway / Apigee | API Gateway | route → service |
+
+- Model the **role**, not the product: Redis can back a Cache or a Queue.
+- RabbitMQ: managed on AWS (Amazon MQ) only; on GCP it is a self-hosted service or a third party (CloudAMQP).
+- Kafka later: heavier, and Pub/Sub covers most apps.
+- With a gateway, the "public = users reach" rule needs revisiting: the gateway is the public part, the services behind it can be internal.
+
 ## After slice 1
 
 - Level 2: detect FastAPI or Django and generate a service skeleton.
