@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 
 // Same choices the engine accepts (src/common_ground/edits.py).
 export const FRAMEWORKS = ["fastapi", "django"];
-export const ENGINES = ["postgres", "mysql", "nosql"]; // nosql: Firestore / DynamoDB, serverless
+export const ENGINES = ["postgres", "mysql", "mongodb"]; // mongodb: on Atlas, in your cloud
 export const SIZES = ["small", "medium", "large"];
 export const EXPOSURES = ["internal", "public"];
 export const ACCESS = ["rw", "ro"];
@@ -170,7 +170,7 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
       kind === "service"
         ? { op: "add_service", name, framework, exposure, min_instances: min, max_instances: max, ...(image ? { image } : {}) }
         : kind === "database"
-          ? engine === "nosql" ? { op: "add_database", name, engine } : { op: "add_database", name, engine, size }
+          ? { op: "add_database", name, engine, size }
           : kind === "cache"
             ? { op: "add_cache", name, size }
             : kind === "bucket"
@@ -240,7 +240,7 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
         {kind === "database" && (
           <div className="grid grid-cols-2 gap-3">
             <Select label="Engine" value={engine} options={ENGINES} onChange={setEngine} />
-            {engine !== "nosql" && <Select label="Size" value={size} options={SIZES} onChange={setSize} />}
+            <Select label="Size" value={size} options={SIZES} onChange={setSize} />
           </div>
         )}
         {kind === "cache" && (
@@ -285,8 +285,6 @@ const SETTABLE: Record<ConceptNode["kind"], string[]> = {
   bucket: [],
 };
 
-// A NoSQL database is serverless: it has no size to set.
-const settable = (c: ConceptNode) => (c.kind === "database" && c.props.engine === "nosql" ? [] : SETTABLE[c.kind]);
 
 const KIND_NAME: Record<ConceptNode["kind"], string> = {
   service: "service",
@@ -307,7 +305,7 @@ export function ConceptPanel({ concept, graph, placeholderImage, onClose, onDone
   concept: ConceptNode; graph: Graph; placeholderImage?: string; onClose: () => void; onDone: () => void;
 }) {
   const { run, error, busy } = useEdit(onDone);
-  const initial = Object.fromEntries(settable(concept).map((k) => [k, concept.props[k]]));
+  const initial = Object.fromEntries(SETTABLE[concept.kind].map((k) => [k, concept.props[k]]));
   const [draft, setDraft] = useState<Record<string, unknown>>(initial);
   const set = (k: string) => (v: unknown) => setDraft((d) => ({ ...d, [k]: v }));
   const changed = Object.fromEntries(Object.entries(draft).filter(([k, v]) => v !== initial[k]));
@@ -351,11 +349,7 @@ export function ConceptPanel({ concept, graph, placeholderImage, onClose, onDone
           {kind === "database" && (
             <>
               <ReadOnly label="Engine" value={label(concept.props.engine)} />
-              {concept.props.engine === "nosql" ? (
-                <p className="text-xs text-muted-foreground">Serverless: it scales on its own, nothing to size.</p>
-              ) : (
-                <Select label="Size" value={String(draft.size)} options={SIZES} onChange={set("size")} />
-              )}
+              <Select label="Size" value={String(draft.size)} options={SIZES} onChange={set("size")} />
             </>
           )}
           {kind === "static_site" && <ReadOnly label="Framework" value={label(concept.props.framework)} />}
@@ -365,7 +359,7 @@ export function ConceptPanel({ concept, graph, placeholderImage, onClose, onDone
               <Select label="Size" value={String(draft.size)} options={SIZES} onChange={set("size")} />
             </>
           )}
-          {settable(concept).length > 0 && (
+          {SETTABLE[concept.kind].length > 0 && (
             <Button
               className="self-start"
               disabled={busy || Object.keys(changed).length === 0}

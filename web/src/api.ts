@@ -28,7 +28,7 @@ export const fetchGraph = (level: number) => get<Graph>(`/api/graph?level=${leve
 
 export type Edit =
   | { op: "add_service"; name: string; framework: string; exposure: string; min_instances: number; max_instances: number; image?: string }
-  | { op: "add_database"; name: string; engine: string; size?: string }
+  | { op: "add_database"; name: string; engine: string; size: string }
   // link/unlink take concept names ("orders"), the others take node ids ("service:orders")
   | { op: "link"; service: string; database: string; access: string }
   | { op: "unlink"; service: string; database: string }

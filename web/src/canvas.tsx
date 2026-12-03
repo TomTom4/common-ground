@@ -10,7 +10,7 @@ const LABELS: Record<string, string> = {
   unknown: "?",
   postgres: "Postgres",
   mysql: "MySQL",
-  nosql: "NoSQL",
+  mongodb: "MongoDB",
   redis: "Redis",
   vanilla: "Vanilla",
   react: "React",
@@ -25,7 +25,7 @@ export function subtitle(c: ConceptNode): string {
     case "service":
       return `${label(c.props.framework)} · ${c.props.exposure}`;
     case "database":
-      return `${label(c.props.engine)} · ${c.props.engine === "nosql" ? "serverless" : c.props.size}`;
+      return `${label(c.props.engine)} · ${c.props.size}`;
     case "static_site":
       return `Static site · ${label(c.props.framework)}`;
     case "third_party":
@@ -35,6 +35,28 @@ export function subtitle(c: ConceptNode): string {
     case "bucket":
       return "Bucket · private";
   }
+}
+
+// The real product behind a card, from the Terraform resource it is read from.
+const PRODUCTS: Record<string, string> = {
+  google_cloud_run_v2_service: "Cloud Run",
+  google_sql_database_instance: "Cloud SQL",
+  google_redis_instance: "Memorystore",
+  google_storage_bucket: "Cloud Storage",
+  google_secret_manager_secret: "key in Secret Manager",
+  aws_ecs_service: "ECS",
+  aws_db_instance: "RDS",
+  aws_elasticache_cluster: "ElastiCache",
+  aws_s3_bucket: "S3",
+  aws_secretsmanager_secret: "key in Secrets Manager",
+  mongodbatlas_advanced_cluster: "Atlas",
+};
+
+export function product(c: ConceptNode): string {
+  const type = c.source_refs[0]?.address.split(".")[0] ?? "";
+  const name = PRODUCTS[type];
+  if (!name) return "";
+  return c.kind === "static_site" ? `${name} website` : name;
 }
 
 const KIND_STYLE: Record<ConceptNode["kind"], { card: string; dot: string }> = {
@@ -87,6 +109,7 @@ export function ConceptCard({ data }: NodeProps<Node<ConceptData>>) {
         )}
       </div>
       <div className="mt-0.5 truncate text-xs text-muted-foreground">{subtitle(c)}</div>
+      <div className="truncate text-[11px] font-medium text-muted-foreground/70">{product(c)}</div>
       {canCall(c.kind) && (
         <Handle type="source" position={Position.Right} className={cn(handle, style.dot.replace("bg-", "!bg-"))} title="Drag to an app or a database to connect" />
       )}

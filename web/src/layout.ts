@@ -9,7 +9,7 @@ import ELK, { type ElkExtendedEdge, type ElkNode } from "elkjs/lib/elk.bundled.j
 import type { Edge, Node } from "@xyflow/react";
 import type { ConceptNode, ConceptRelation, Graph } from "@/api";
 
-export const CARD = { width: 200, height: 64 };
+export const CARD = { width: 200, height: 80 }; // name, stack, product
 export const ZONES = ["Users reach", "Apps", "Data", "Third parties"] as const;
 const ZONE_PAD = { x: 24, top: 44, bottom: 24 };
 

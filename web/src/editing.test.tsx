@@ -11,7 +11,7 @@ const FULL = {
   nodes: [
     { id: "database:analytics", kind: "database", name: "analytics", props: { engine: "mysql", size: "small" }, source_refs: [] },
     { id: "database:main", kind: "database", name: "main", props: { engine: "postgres", size: "medium" }, source_refs: [] },
-    { id: "database:events", kind: "database", name: "events", props: { engine: "nosql" }, source_refs: [] },
+    { id: "database:events", kind: "database", name: "events", props: { engine: "mongodb", size: "small" }, source_refs: [] },
     {
       id: "service:orders",
       kind: "service",
@@ -73,19 +73,15 @@ test("empty repo: add a database", async () => {
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 
-test("add a NoSQL database: no size to pick, it scales on its own", async () => {
+test("add a MongoDB database: sized like the others", async () => {
   render(<App />);
   const { u, dialog } = await openAddDialog();
   await u.click(within(dialog).getByRole("radio", { name: "Database" }));
   await u.type(within(dialog).getByLabelText("Name"), "events");
-  await u.selectOptions(within(dialog).getByLabelText("Engine"), "nosql");
-  expect(within(dialog).queryByLabelText("Size")).not.toBeInTheDocument();
-
-  graph = { ...EMPTY, nodes: [{ id: "database:events", kind: "database", name: "events", props: { engine: "nosql" }, source_refs: [] }] };
+  await u.selectOptions(within(dialog).getByLabelText("Engine"), "mongodb");
+  await u.selectOptions(within(dialog).getByLabelText("Size"), "medium");
   await u.click(within(dialog).getByRole("button", { name: "Create" }));
-
-  expect(edits).toEqual([{ op: "add_database", name: "events", engine: "nosql" }]);
-  expect(await screen.findByText("NoSQL · serverless")).toBeInTheDocument();
+  expect(edits).toEqual([{ op: "add_database", name: "events", engine: "mongodb", size: "medium" }]);
 });
 
 test("add a service with its stack and scaling", async () => {
@@ -198,13 +194,6 @@ test("a database panel edits the size; the engine is read-only", async () => {
   await u.click(within(panel).getByRole("button", { name: "Save" }));
 
   expect(edits).toEqual([{ op: "set_stack", node_id: "database:main", props: { size: "large" } }]);
-});
-
-test("a NoSQL database panel has nothing to size", async () => {
-  const { panel } = await openPanel("events");
-  expect(within(panel).getByText("NoSQL")).toBeInTheDocument();
-  expect(within(panel).queryByLabelText("Size")).not.toBeInTheDocument();
-  expect(within(panel).queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
 });
 
 test("a refused edit shows its code in the panel", async () => {
@@ -481,4 +470,33 @@ test("a service lists its buckets: change access, unlink, link another", async (
     { op: "link_bucket", service: "orders", bucket: "exports", access: "ro" },
   ]);
   expect(within(within(panel).getByRole("list", { name: "Databases" })).queryByText("uploads")).not.toBeInTheDocument();
+});
+
+// --- the real product behind each card ---------------------------------------------
+
+const ref = (address: string) => [{ path: "infra/x.tf", address }];
+const PRODUCTS = {
+  level: 1,
+  nodes: [
+    { id: "service:api", kind: "service", name: "api", props: { framework: "fastapi", exposure: "internal", image: "x/a:1" }, source_refs: ref("google_cloud_run_v2_service.api") },
+    { id: "database:main", kind: "database", name: "main", props: { engine: "postgres", size: "small" }, source_refs: ref("aws_db_instance.main") },
+    { id: "database:events", kind: "database", name: "events", props: { engine: "mongodb", size: "small" }, source_refs: ref("mongodbatlas_advanced_cluster.events") },
+    { id: "static_site:web", kind: "static_site", name: "web", props: { framework: "react" }, source_refs: ref("google_storage_bucket.web") },
+    { id: "bucket:uploads", kind: "bucket", name: "uploads", props: {}, source_refs: ref("aws_s3_bucket.uploads") },
+    { id: "third_party:stripe", kind: "third_party", name: "stripe", props: {}, source_refs: ref("google_secret_manager_secret.stripe_api_key") },
+  ],
+  relations: [],
+};
+
+test("each card names the real product behind it, read from its Terraform resource", async () => {
+  graph = PRODUCTS;
+  render(<App />);
+  const card = async (name: string) => (await screen.findByText(name)).closest("[role=button]") as HTMLElement;
+  expect(within(await card("api")).getByText("Cloud Run")).toBeInTheDocument();
+  expect(within(await card("main")).getByText("RDS")).toBeInTheDocument();
+  expect(within(await card("events")).getByText("MongoDB · small")).toBeInTheDocument();
+  expect(within(await card("events")).getByText("Atlas")).toBeInTheDocument();
+  expect(within(await card("web")).getByText("Cloud Storage website")).toBeInTheDocument();
+  expect(within(await card("uploads")).getByText("S3")).toBeInTheDocument();
+  expect(within(await card("stripe")).getByText("key in Secret Manager")).toBeInTheDocument();
 });

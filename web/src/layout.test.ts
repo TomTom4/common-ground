@@ -158,7 +158,7 @@ describe("layout", async () => {
 
   test("every concept is placed, at card size", () => {
     expect(laid.nodes.filter((n) => n.type === "concept")).toHaveLength(GRAPH.nodes.length);
-    expect(CARD).toEqual({ width: 200, height: 64 });
+    expect(CARD).toEqual({ width: 200, height: 80 }); // name, stack, product
   });
 
   test("left to right: each zone starts right of the previous one", () => {
