@@ -36,7 +36,7 @@ const partitionOf = (c: ConceptNode, graph: Graph) => Math.min(zoneOf(c, graph),
 const SPACER = { id: "spacer", width: CARD.width, height: ZONE_PAD.top + ZONE_PAD.bottom };
 
 // Sites first, so they sit on top of the public services in the users column.
-const ORDER: Record<ConceptNode["kind"], number> = { static_site: 0, service: 1, database: 2, cache: 3, bucket: 4, third_party: 5 };
+const ORDER: Record<ConceptNode["kind"], number> = { static_site: 0, service: 1, database: 2, cache: 3, bucket: 4, queue: 5, third_party: 6 };
 
 const prefix = (id: string) => id.split(":")[1].toUpperCase().replaceAll("-", "_");
 
@@ -44,6 +44,7 @@ const prefix = (id: string) => id.split(":")[1].toUpperCase().replaceAll("-", "_
 export function edgeLabel(r: ConceptRelation): string {
   const env = ((r.props.env as string[]) ?? []).join(", ");
   if (r.kind === "link" && r.props.access) return `${env || `${prefix(r.target)}_DB_*`} · ${r.props.access}`;
+  if (r.kind === "link" && r.props.mode) return `${env} · ${r.props.mode}`;
   return r.kind === "use" && r.props.secret ? `🔒 ${env}` : env;
 }
 

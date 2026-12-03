@@ -500,3 +500,53 @@ test("each card names the real product behind it, read from its Terraform resour
   expect(within(await card("uploads")).getByText("S3")).toBeInTheDocument();
   expect(within(await card("stripe")).getByText("key in Secret Manager")).toBeInTheDocument();
 });
+
+// --- queue ----------------------------------------------------------------------
+
+const QUEUES = {
+  level: 1,
+  nodes: [
+    { id: "queue:jobs", kind: "queue", name: "jobs", props: {}, source_refs: [{ path: "infra/jobs_queue.tf", address: "google_pubsub_topic.jobs" }] },
+    { id: "queue:mails", kind: "queue", name: "mails", props: {}, source_refs: [] },
+    { id: "service:orders", kind: "service", name: "orders", props: { framework: "fastapi", exposure: "public", min_instances: 1, max_instances: 3, image: "x/o:1" }, source_refs: [] },
+  ],
+  relations: [{ kind: "link", source: "service:orders", target: "queue:jobs", props: { mode: "send", env: ["JOBS_TOPIC"] } }],
+};
+
+test("add a queue: just a name", async () => {
+  render(<App />);
+  const { u, dialog } = await openAddDialog();
+  await u.click(within(dialog).getByRole("radio", { name: "Queue" }));
+  await u.type(within(dialog).getByLabelText("Name"), "jobs");
+  await u.click(within(dialog).getByRole("button", { name: "Create" }));
+  expect(edits).toEqual([{ op: "add_queue", name: "jobs" }]);
+});
+
+test("a queue card shows its product; its panel lists who uses it", async () => {
+  graph = QUEUES;
+  render(<App />);
+  const u = user();
+  await u.click(await screen.findByText("jobs"));
+  const panel = screen.getByRole("complementary", { name: "Edit jobs" });
+  expect(screen.getByText("Pub/Sub")).toBeInTheDocument();
+  expect(within(within(panel).getByRole("list", { name: "Used by" })).getByText("orders")).toBeInTheDocument();
+});
+
+test("a service lists its queues: switch to receive, unlink, link another", async () => {
+  graph = QUEUES;
+  render(<App />);
+  const u = user();
+  await u.click(await screen.findByText("orders"));
+  const panel = screen.getByRole("complementary", { name: "Edit orders" });
+  const queues = within(panel).getByRole("list", { name: "Queues" });
+  await u.selectOptions(within(queues).getByLabelText("Mode for jobs"), "receive");
+  await u.click(within(queues).getByRole("button", { name: "Unlink jobs" }));
+  await u.selectOptions(within(panel).getByLabelText("Link a queue"), "mails");
+  await u.selectOptions(within(panel).getByLabelText("New queue mode"), "receive");
+  await u.click(within(panel).getByRole("button", { name: "Link queue" }));
+  expect(edits).toEqual([
+    { op: "link_queue", service: "orders", queue: "jobs", mode: "receive" },
+    { op: "unlink_queue", service: "orders", queue: "jobs" },
+    { op: "link_queue", service: "orders", queue: "mails", mode: "receive" },
+  ]);
+});

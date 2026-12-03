@@ -134,12 +134,13 @@ function ReadOnly({ label: text, value }: { label: string; value: string }) {
 
 // --- add dialog -------------------------------------------------------------
 
-type Kind = "service" | "database" | "static_site" | "cache" | "bucket";
+type Kind = "service" | "database" | "static_site" | "cache" | "bucket" | "queue";
 const KINDS: { kind: Kind; label: string }[] = [
   { kind: "service", label: "Service" },
   { kind: "database", label: "Database" },
   { kind: "cache", label: "Cache" },
   { kind: "bucket", label: "Bucket" },
+  { kind: "queue", label: "Queue" },
   { kind: "static_site", label: "Static site" },
 ];
 export const SITE_FRAMEWORKS = ["vanilla", "react", "vue"];
@@ -175,6 +176,8 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
             ? { op: "add_cache", name, size }
             : kind === "bucket"
               ? { op: "add_bucket", name }
+              : kind === "queue"
+              ? { op: "add_queue", name }
               : { op: "add_static_site", name, framework: siteFramework };
     if (await run(edit)) onClose();
   };
@@ -217,7 +220,7 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
               autoFocus
               className={control}
               value={name}
-              placeholder={`ex: ${{ service: "orders", database: "main", static_site: "web", cache: "sessions", bucket: "uploads" }[kind]}`}
+              placeholder={`ex: ${{ service: "orders", database: "main", static_site: "web", cache: "sessions", bucket: "uploads", queue: "jobs" }[kind]}`}
               onChange={(e) => setName(e.target.value)}
             />
           )}
@@ -283,6 +286,7 @@ const SETTABLE: Record<ConceptNode["kind"], string[]> = {
   third_party: [],
   cache: ["size"],
   bucket: [],
+  queue: [],
 };
 
 
@@ -293,6 +297,7 @@ const KIND_NAME: Record<ConceptNode["kind"], string> = {
   third_party: "third party",
   cache: "cache",
   bucket: "bucket",
+  queue: "queue",
 };
 
 type Run = (e: Edit) => Promise<boolean>;
@@ -374,9 +379,10 @@ export function ConceptPanel({ concept, graph, placeholderImage, onClose, onDone
       {(kind === "service" || kind === "static_site") && <Calls source={concept} graph={graph} run={run} busy={busy} />}
       {kind === "service" && <Links service={concept} graph={graph} run={run} busy={busy} />}
       {kind === "service" && <Links service={concept} graph={graph} run={run} busy={busy} target="bucket" />}
+      {kind === "service" && <Links service={concept} graph={graph} run={run} busy={busy} target="queue" />}
       {kind === "service" && <Caches service={concept} graph={graph} run={run} busy={busy} />}
       {kind === "service" && <ThirdParties service={concept} graph={graph} run={run} busy={busy} />}
-      {(kind === "third_party" || kind === "cache" || kind === "bucket") && <UsedBy concept={concept} graph={graph} />}
+      {(kind === "third_party" || kind === "cache" || kind === "bucket" || kind === "queue") && <UsedBy concept={concept} graph={graph} />}
 
       <ErrorNote error={error} />
 
@@ -563,17 +569,27 @@ function SourceRefs({ concept }: { concept: ConceptNode }) {
   );
 }
 
-// What differs between linking a database and a bucket: both carry an access, ro or rw.
+// What differs between linking a database, a bucket and a queue: each link carries one choice
+// (access ro/rw, or for a queue whether the app sends or receives).
+const MODES = ["send", "receive"];
 const LINKABLE = {
   database: {
     heading: "Databases", one: "database", placeholder: "Database…", dot: "bg-database", newAccess: "New link access", linkLabel: undefined,
+    prop: "access", choices: ACCESS, choiceLabel: "Access to", initial: "rw",
     link: (service: string, target: string, access: string): Edit => ({ op: "link", service, database: target, access }),
     unlink: (service: string, target: string): Edit => ({ op: "unlink", service, database: target }),
   },
   bucket: {
     heading: "Buckets", one: "bucket", placeholder: "Bucket…", dot: "bg-bucket", newAccess: "New bucket access", linkLabel: "Link bucket",
+    prop: "access", choices: ACCESS, choiceLabel: "Access to", initial: "rw",
     link: (service: string, target: string, access: string): Edit => ({ op: "link_bucket", service, bucket: target, access }),
     unlink: (service: string, target: string): Edit => ({ op: "unlink_bucket", service, bucket: target }),
+  },
+  queue: {
+    heading: "Queues", one: "queue", placeholder: "Queue…", dot: "bg-queue", newAccess: "New queue mode", linkLabel: "Link queue",
+    prop: "mode", choices: MODES, choiceLabel: "Mode for", initial: "send",
+    link: (service: string, target: string, mode: string): Edit => ({ op: "link_queue", service, queue: target, mode }),
+    unlink: (service: string, target: string): Edit => ({ op: "unlink_queue", service, queue: target }),
   },
 };
 
@@ -585,7 +601,7 @@ function Links({ service, graph, run, busy, target: kind = "database" }: {
   const name = (id: string) => graph.nodes.find((n) => n.id === id)?.name ?? id;
   const free = graph.nodes.filter((n) => n.kind === kind && !linked.some((r) => r.target === n.id));
   const [target, setTarget] = useState("");
-  const [access, setAccess] = useState("rw");
+  const [access, setAccess] = useState(t.initial);
 
   return (
     <section className="flex flex-col gap-3">
@@ -597,13 +613,13 @@ function Links({ service, graph, run, busy, target: kind = "database" }: {
             <span className={cn("size-2 rounded-full", t.dot)} />
             <span className="flex-1 text-sm">{name(r.target)}</span>
             <select
-              aria-label={`Access to ${name(r.target)}`}
-              className={cn(control, "h-8 w-20")}
-              value={String(r.props.access)}
+              aria-label={`${t.choiceLabel} ${name(r.target)}`}
+              className={cn(control, "h-8 w-24")}
+              value={String(r.props[t.prop])}
               disabled={busy}
               onChange={(e) => run(t.link(service.name, name(r.target), e.target.value))}
             >
-              {ACCESS.map((a) => (
+              {t.choices.map((a) => (
                 <option key={a}>{a}</option>
               ))}
             </select>
@@ -630,8 +646,8 @@ function Links({ service, graph, run, busy, target: kind = "database" }: {
               </option>
             ))}
           </select>
-          <select aria-label={t.newAccess} className={cn(control, "h-8 w-20")} value={access} onChange={(e) => setAccess(e.target.value)}>
-            {ACCESS.map((a) => (
+          <select aria-label={t.newAccess} className={cn(control, "h-8 w-24")} value={access} onChange={(e) => setAccess(e.target.value)}>
+            {t.choices.map((a) => (
               <option key={a}>{a}</option>
             ))}
           </select>

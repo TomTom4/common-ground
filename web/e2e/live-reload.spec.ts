@@ -1,13 +1,14 @@
 import { expect, test } from "@playwright/test";
 import { rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { LIVE_REPO, LIVE_URL } from "../playwright.config";
 
-const EXTRA = resolve(".e2e/e2e-gcp/infra/extra.tf");
+const EXTRA = resolve(LIVE_REPO, "infra/extra.tf");
 
 test.afterEach(() => rmSync(EXTRA, { force: true }));
 
 test("saving a .tf file updates the canvas without a refresh", async ({ page }) => {
-  await page.goto("http://127.0.0.1:4400/");
+  await page.goto(LIVE_URL);
   await expect(page.getByText("orders", { exact: true })).toBeVisible();
   await expect(page.getByText("extra", { exact: true })).toHaveCount(0);
 

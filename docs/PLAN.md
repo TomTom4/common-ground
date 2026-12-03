@@ -96,7 +96,7 @@ Each one is read from and written to Terraform on GCP and AWS, linked to apps by
 | 1 | ✅ **Cache** (Redis) | data | Memorystore (`google_redis_instance`) | ElastiCache (`aws_elasticache_cluster`) | `<NAME>_URL` |
 | 1 | ✅ **MongoDB** (the NoSQL database for the MVP): engine `mongodb`, sized small/medium/large (M10/M30/M50) | data | MongoDB Atlas in GCP (`mongodbatlas_advanced_cluster`) | MongoDB Atlas in AWS (same resource) | `<NAME>_DB_*`, rw/ro |
 | 1 | ✅ **Bucket** (files, uploads), private | data | GCS (`google_storage_bucket`, public access prevented) + `google_storage_bucket_iam_member` on the app's service account | S3 (`aws_s3_bucket` + public access block) + `aws_iam_role_policy` on the app's task role (new services get one) | `<NAME>_BUCKET` + IAM grant, ro/rw |
-| 2 | **Queue** (one consumer per message) | data | Cloud Tasks / Pub/Sub pull | SQS; Amazon MQ for RabbitMQ | `<NAME>_QUEUE_URL` |
+| 2 | ✅ **Queue** (one consumer per message), native per cloud (decided with the user) | data | Pub/Sub topic + one subscription; IAM publisher / subscriber on the app | SQS; send or receive actions on the app's task role | `<N>_TOPIC` (send) / `<N>_SUBSCRIPTION` (receive) on GCP, `<N>_QUEUE_URL` on AWS; link mode send/receive |
 | 2 | **Worker** (long-running consumer, no URL) | apps | Cloud Run worker pool / service | ECS service, no load balancer | reads a queue |
 | 2 | **Job** (run to completion, on demand or cron) | apps | Cloud Run Jobs + Cloud Scheduler | ECS task + EventBridge Scheduler | |
 | 3 | **Pub/Sub topic** (fan-out) | data | Pub/Sub | SNS (+ SQS), EventBridge | `<NAME>_TOPIC` |
@@ -107,6 +107,7 @@ Each one is read from and written to Terraform on GCP and AWS, linked to apps by
 - Canvas: the last column holds two panels, **Data** on top (databases, caches, and the data concepts above), **Third parties** under it.
 - Model the **role**, not the product: Redis can back a Cache or a Queue.
 - MongoDB runs on Atlas on both clouds, so the same driver and code work everywhere (decided with the user: Firestore and DynamoDB hid that they are used differently). Atlas has its own Terraform provider: the first MongoDB adds `infra/atlas.tf` (provider + `atlas_project_id`) and joins the module's one `required_providers` block; the last one removes both.
+- `terraform validate` on everything Common Ground generates, both clouds: `CG_TF_VALIDATE=1 uv run pytest tests/test_terraform_validate.py` (downloads the providers).
 - Every card names the real product behind it (Cloud Run, RDS, Atlas, Cloud Storage website, key in Secret Manager…), read from its Terraform resource.
 - Known gaps: no database user or network access list for Atlas yet; no IAM yet for apps to reach Cloud SQL / RDS; the link is the env vars only.
 - Known gaps: a hand-written AWS task without `task_role_arn` can't get a bucket (`UNSUPPORTED_LAYOUT`); e2e runs are flaky about 1 in 4 (a drag, the agent loop or a card that stays hidden), a rerun passes; cause not found yet.

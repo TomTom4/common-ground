@@ -7,7 +7,7 @@ test("a GCP repo shows every concept, left to right, with tidy links", async ({ 
     "Redis · small"]) {
     await expect(page.getByText(text, { exact: true })).toBeVisible();
   }
-  await expect(page.locator(".react-flow__edge")).toHaveCount(9);
+  await expect(page.locator(".react-flow__edge")).toHaveCount(11);
   for (const label of ["BILLING_URL", "ORDERS_URL", "STRIPE_API_KEY", "SENDGRID_URL", "SESSIONS_URL"]) {
     await expect(page.locator(".edge-label").filter({ hasText: label })).toHaveCount(1);
   }

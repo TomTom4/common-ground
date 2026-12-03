@@ -34,6 +34,8 @@ export function subtitle(c: ConceptNode): string {
       return `${label(c.props.engine)} · ${c.props.size}`;
     case "bucket":
       return "Bucket · private";
+    case "queue":
+      return "Queue";
   }
 }
 
@@ -48,6 +50,8 @@ const PRODUCTS: Record<string, string> = {
   aws_db_instance: "RDS",
   aws_elasticache_cluster: "ElastiCache",
   aws_s3_bucket: "S3",
+  google_pubsub_topic: "Pub/Sub",
+  aws_sqs_queue: "SQS",
   aws_secretsmanager_secret: "key in Secrets Manager",
   mongodbatlas_advanced_cluster: "Atlas",
 };
@@ -66,6 +70,7 @@ const KIND_STYLE: Record<ConceptNode["kind"], { card: string; dot: string }> = {
   third_party: { card: "rounded-md border-dashed border-ext", dot: "bg-ext" },
   cache: { card: "rounded-md border-cache/60", dot: "bg-cache" },
   bucket: { card: "rounded-md border-bucket/60", dot: "bg-bucket" },
+  queue: { card: "rounded-md border-queue/60", dot: "bg-queue" },
 };
 
 export const dotClass = (kind: ConceptNode["kind"]) => KIND_STYLE[kind].dot;

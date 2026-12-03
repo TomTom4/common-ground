@@ -7,6 +7,8 @@ const GCP = { port: 4400, repo: ".e2e/e2e-gcp" };
 // Edited by editing.spec.ts: kept apart so the read-only specs never see its changes.
 const EDIT_EMPTY = { port: 4401, repo: ".e2e/e2e-edit-empty" };
 const EDIT_GCP = { port: 4402, repo: ".e2e/e2e-edit-gcp" };
+// Changed on disk by live-reload.spec.ts: its own copy, so other specs never see its files.
+const LIVE = { port: 4403, repo: ".e2e/e2e-live" };
 
 const emptyRepo = (repo: string) =>
   `rm -rf ${repo} && mkdir -p ${repo} && printf 'provider = "gcp"\\n' > ${repo}/common-ground.toml`;
@@ -43,6 +45,11 @@ export default defineConfig({
       url: `http://127.0.0.1:${EDIT_GCP.port}/api/config`,
       timeout: 30_000,
     },
+    {
+      command: `${gcpRepo(LIVE.repo)} && ${serve(LIVE.port, LIVE.repo)}`,
+      url: `http://127.0.0.1:${LIVE.port}/api/config`,
+      timeout: 30_000,
+    },
   ],
 });
 
@@ -51,3 +58,5 @@ export const EDIT_EMPTY_URL = `http://127.0.0.1:${EDIT_EMPTY.port}`;
 export const EDIT_EMPTY_REPO = EDIT_EMPTY.repo;
 export const EDIT_GCP_URL = `http://127.0.0.1:${EDIT_GCP.port}`;
 export const EDIT_GCP_REPO = EDIT_GCP.repo;
+export const LIVE_URL = `http://127.0.0.1:${LIVE.port}`;
+export const LIVE_REPO = LIVE.repo;

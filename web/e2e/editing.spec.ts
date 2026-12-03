@@ -110,6 +110,22 @@ test.describe("from an empty repo", () => {
     expect(tf).toContain("SESSIONS_URL");
     expect(tf).toContain("vpc_access {");
   });
+  test("add a queue, then drag from a service to it: the service sends to Pub/Sub", async ({ page }) => {
+    await page.goto(EDIT_EMPTY_URL);
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "New concept" });
+    await dialog.getByText("Queue", { exact: true }).click();
+    await dialog.getByLabel("Name").fill("jobs");
+    await dialog.getByRole("button", { name: "Create" }).click();
+    await expect(card(page, "jobs")).toContainText("Pub/Sub");
+
+    await dragLink(page, "api", "jobs");
+    await expect(page.locator(".edge-label").filter({ hasText: "JOBS_TOPIC · send" })).toHaveCount(1);
+    const tf = terraform(EDIT_EMPTY_REPO);
+    expect(tf).toContain('resource "google_pubsub_topic" "jobs"');
+    expect(tf).toContain("roles/pubsub.publisher");
+  });
+
   test("add a bucket, then drag from a service to it: bucket name and IAM grant", async ({ page }) => {
     await page.goto(EDIT_EMPTY_URL);
     await page.getByRole("button", { name: "Add", exact: true }).click();
