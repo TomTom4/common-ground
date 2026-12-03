@@ -56,6 +56,7 @@ export function zoneOf(c: ConceptNode): Zone {
     case "service":
       return c.props.exposure === "public" ? "users" : "apps";
     case "worker":
+    case "job":
       return "apps";
     case "bucket":
     case "queue":

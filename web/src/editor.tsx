@@ -77,6 +77,57 @@ function Select({ label: text, value, options, onChange }: { label: string; valu
   );
 }
 
+// Schedules, in UTC: a few common ones, or any cron both clouds run.
+const SCHEDULES: [string, string][] = [
+  ["On demand", ""],
+  ["Every hour", "0 * * * *"],
+  ["Every day at 03:00 UTC", "0 3 * * *"],
+  ["Every Monday at 03:00 UTC", "0 3 * * 1"],
+];
+const CUSTOM = "custom";
+
+function ScheduleField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const [custom, setCustom] = useState(!SCHEDULES.some(([, cron]) => cron === value));
+  return (
+    <>
+      <Field label="Runs">
+        {(id) => (
+          <select
+            id={id}
+            className={control}
+            value={custom ? CUSTOM : value}
+            onChange={(e) => {
+              setCustom(e.target.value === CUSTOM);
+              if (e.target.value !== CUSTOM) onChange(e.target.value);
+            }}
+          >
+            {SCHEDULES.map(([text, cron]) => (
+              <option key={text} value={cron}>
+                {text}
+              </option>
+            ))}
+            <option value={CUSTOM}>Custom cron</option>
+          </select>
+        )}
+      </Field>
+      {custom && (
+        <Field label="Cron (UTC)">
+          {(id) => (
+            <input
+              id={id}
+              className={cn(control, "font-mono text-xs")}
+              value={value}
+              placeholder="30 2 * * 1"
+              spellCheck={false}
+              onChange={(e) => onChange(e.target.value)}
+            />
+          )}
+        </Field>
+      )}
+    </>
+  );
+}
+
 function NumberField({ label: text, value, onChange }: { label: string; value: number; onChange: (v: number) => void }) {
   return (
     <Field label={text}>
@@ -134,10 +185,11 @@ function ReadOnly({ label: text, value }: { label: string; value: string }) {
 
 // --- add dialog -------------------------------------------------------------
 
-type Kind = "service" | "worker" | "database" | "static_site" | "cache" | "bucket" | "queue";
+type Kind = "service" | "worker" | "job" | "database" | "static_site" | "cache" | "bucket" | "queue";
 const KINDS: { kind: Kind; label: string }[] = [
   { kind: "service", label: "Service" },
   { kind: "worker", label: "Worker" },
+  { kind: "job", label: "Job" },
   { kind: "database", label: "Database" },
   { kind: "cache", label: "Cache" },
   { kind: "bucket", label: "Bucket" },
@@ -158,6 +210,7 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
   const [max, setMax] = useState(3);
   const [image, setImage] = useState("");
   const [instances, setInstances] = useState(1);
+  const [schedule, setSchedule] = useState("");
   const [engine, setEngine] = useState(ENGINES[0]);
   const [size, setSize] = useState(SIZES[0]);
 
@@ -172,6 +225,8 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
     const edit: Edit =
       kind === "worker"
         ? { op: "add_worker", name, instances, ...(image ? { image } : {}) }
+        : kind === "job"
+        ? { op: "add_job", name, schedule, ...(image ? { image } : {}) }
         : kind === "service"
         ? { op: "add_service", name, framework, exposure, min_instances: min, max_instances: max, ...(image ? { image } : {}) }
         : kind === "database"
@@ -224,7 +279,7 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
               autoFocus
               className={control}
               value={name}
-              placeholder={`ex: ${{ service: "orders", database: "main", static_site: "web", worker: "mailer", cache: "sessions", bucket: "uploads", queue: "jobs" }[kind]}`}
+              placeholder={`ex: ${{ service: "orders", database: "main", static_site: "web", worker: "mailer", job: "report", cache: "sessions", bucket: "uploads", queue: "jobs" }[kind]}`}
               onChange={(e) => setName(e.target.value)}
             />
           )}
@@ -255,6 +310,13 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
             <NumberField label="Instances" value={instances} onChange={setInstances} />
             <TextField label="Image" value={image} placeholder={IMAGE_EXAMPLE} onChange={setImage} />
             <p className="-mt-2 text-xs text-muted-foreground">Runs all the time, has no URL. Link it to a queue to give it work.</p>
+          </>
+        )}
+        {kind === "job" && (
+          <>
+            <ScheduleField value={schedule} onChange={setSchedule} />
+            <TextField label="Image" value={image} placeholder={IMAGE_EXAMPLE} onChange={setImage} />
+            <p className="-mt-2 text-xs text-muted-foreground">Runs to completion, then stops. Has no URL.</p>
           </>
         )}
         {kind === "cache" && (
@@ -299,6 +361,7 @@ const SETTABLE: Record<ConceptNode["kind"], string[]> = {
   bucket: [],
   queue: [],
   worker: ["instances", "image"],
+  job: ["schedule", "image"],
 };
 
 
@@ -311,6 +374,7 @@ const KIND_NAME: Record<ConceptNode["kind"], string> = {
   bucket: "bucket",
   queue: "queue",
   worker: "worker",
+  job: "job",
 };
 
 type Run = (e: Edit) => Promise<boolean>;
@@ -328,6 +392,7 @@ export function ConceptPanel({ concept, graph, placeholderImage, onClose, onDone
   const set = (k: string) => (v: unknown) => setDraft((d) => ({ ...d, [k]: v }));
   const changed = Object.fromEntries(Object.entries(draft).filter(([k, v]) => v !== initial[k]));
   const kind = concept.kind;
+  const isApp = kind === "service" || kind === "worker" || kind === "job";
 
   return (
     <aside
@@ -378,6 +443,13 @@ export function ConceptPanel({ concept, graph, placeholderImage, onClose, onDone
               {concept.props.image === placeholderImage && <SampleImageNote />}
             </>
           )}
+          {kind === "job" && (
+            <>
+              <ScheduleField value={String(draft.schedule ?? "")} onChange={set("schedule")} />
+              <TextField label="Image" value={String(draft.image ?? "")} placeholder={IMAGE_EXAMPLE} onChange={set("image")} />
+              {concept.props.image === placeholderImage && <SampleImageNote />}
+            </>
+          )}
           {kind === "cache" && (
             <>
               <ReadOnly label="Engine" value={label(concept.props.engine)} />
@@ -396,12 +468,12 @@ export function ConceptPanel({ concept, graph, placeholderImage, onClose, onDone
         </section>
       )}
 
-      {(kind === "service" || kind === "worker" || kind === "static_site") && <Calls source={concept} graph={graph} run={run} busy={busy} />}
-      {(kind === "service" || kind === "worker") && <Links service={concept} graph={graph} run={run} busy={busy} />}
-      {(kind === "service" || kind === "worker") && <Links service={concept} graph={graph} run={run} busy={busy} target="bucket" />}
-      {(kind === "service" || kind === "worker") && <Links service={concept} graph={graph} run={run} busy={busy} target="queue" />}
-      {(kind === "service" || kind === "worker") && <Caches service={concept} graph={graph} run={run} busy={busy} />}
-      {(kind === "service" || kind === "worker") && <ThirdParties service={concept} graph={graph} run={run} busy={busy} />}
+      {(isApp || kind === "static_site") && <Calls source={concept} graph={graph} run={run} busy={busy} />}
+      {isApp && <Links service={concept} graph={graph} run={run} busy={busy} />}
+      {isApp && <Links service={concept} graph={graph} run={run} busy={busy} target="bucket" />}
+      {isApp && <Links service={concept} graph={graph} run={run} busy={busy} target="queue" />}
+      {isApp && <Caches service={concept} graph={graph} run={run} busy={busy} />}
+      {isApp && <ThirdParties service={concept} graph={graph} run={run} busy={busy} />}
       {(kind === "third_party" || kind === "cache" || kind === "bucket" || kind === "queue") && <UsedBy concept={concept} graph={graph} />}
 
       <ErrorNote error={error} />

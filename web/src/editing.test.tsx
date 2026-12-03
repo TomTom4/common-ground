@@ -599,3 +599,62 @@ test("a worker panel: instances editable, its queues, calls to services only", a
     { op: "call", source: "worker:mailer", target: "service:api" },
   ]);
 });
+
+// --- job ------------------------------------------------------------------------
+
+const JOBS = {
+  level: 1,
+  nodes: [
+    { id: "job:report", kind: "job", name: "report", props: { schedule: "0 3 * * *", image: "x/r:1" }, source_refs: [{ path: "infra/report.tf", address: "google_cloud_run_v2_job.report" }] },
+    { id: "job:cleanup", kind: "job", name: "cleanup", props: { schedule: "", image: "x/c:1" }, source_refs: [{ path: "infra/cleanup.tf", address: "aws_ecs_task_definition.cleanup" }] },
+    { id: "database:main", kind: "database", name: "main", props: { engine: "postgres", size: "small" }, source_refs: [] },
+    { id: "service:api", kind: "service", name: "api", props: { framework: "fastapi", exposure: "internal", min_instances: 0, max_instances: 3, image: "x/a:1" }, source_refs: [] },
+  ],
+  relations: [{ kind: "link", source: "job:report", target: "database:main", props: { access: "ro" } }],
+};
+
+test("add a job: on demand, on a preset schedule, or on a custom cron", async () => {
+  render(<App />);
+  for (const [runs, cron] of [["On demand", ""], ["Every day at 03:00 UTC", "0 3 * * *"], ["Custom cron", "*/15 * * * *"]]) {
+    const { u, dialog } = await openAddDialog();
+    await u.click(within(dialog).getByRole("radio", { name: "Job" }));
+    await u.type(within(dialog).getByLabelText("Name"), "report");
+    await u.selectOptions(within(dialog).getByLabelText("Runs"), runs);
+    if (runs === "Custom cron") await u.type(within(dialog).getByLabelText("Cron (UTC)"), cron);
+    await u.click(within(dialog).getByRole("button", { name: "Create" }));
+  }
+  expect(edits).toEqual([
+    { op: "add_job", name: "report", schedule: "" },
+    { op: "add_job", name: "report", schedule: "0 3 * * *" },
+    { op: "add_job", name: "report", schedule: "*/15 * * * *" },
+  ]);
+});
+
+test("a job card says when it runs, and the product", async () => {
+  graph = JOBS;
+  render(<App />);
+  expect(await screen.findByText("Job · daily 03:00 UTC")).toBeInTheDocument();
+  expect(screen.getByText("Job · on demand")).toBeInTheDocument();
+  expect(screen.getByText("Cloud Run job")).toBeInTheDocument();
+  expect(screen.getByText("ECS task")).toBeInTheDocument();
+});
+
+test("a job panel: change its schedule, link what it uses, call a service", async () => {
+  graph = JOBS;
+  render(<App />);
+  const u = user();
+  await u.click(await screen.findByText("report"));
+  const panel = screen.getByRole("complementary", { name: "Edit report" });
+  expect(within(panel).queryByLabelText("Exposure")).not.toBeInTheDocument();
+  expect(within(panel).getByLabelText("Runs")).toHaveValue("0 3 * * *");
+  await u.selectOptions(within(panel).getByLabelText("Runs"), "Custom cron");
+  await u.clear(within(panel).getByLabelText("Cron (UTC)"));
+  await u.type(within(panel).getByLabelText("Cron (UTC)"), "30 2 * * 1");
+  await u.click(within(panel).getByRole("button", { name: "Save" }));
+  await u.selectOptions(within(panel).getByLabelText("Call an app"), "api");
+  await u.click(within(panel).getByRole("button", { name: "Call" }));
+  expect(edits).toEqual([
+    { op: "set_stack", node_id: "job:report", props: { schedule: "30 2 * * 1" } },
+    { op: "call", source: "job:report", target: "service:api" },
+  ]);
+});

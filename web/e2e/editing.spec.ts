@@ -143,6 +143,26 @@ test.describe("from an empty repo", () => {
     expect(tf).toContain("roles/pubsub.subscriber");
   });
 
+  test("add a job that runs every day, then drag it to the database: no URL, a schedule", async ({ page }) => {
+    await page.goto(EDIT_EMPTY_URL);
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "New concept" });
+    await dialog.getByText("Job", { exact: true }).click();
+    await dialog.getByLabel("Name").fill("report");
+    await dialog.getByLabel("Runs").selectOption({ label: "Every day at 03:00 UTC" });
+    await dialog.getByRole("button", { name: "Create" }).click();
+    await expect(card(page, "report")).toContainText("Job · daily 03:00 UTC");
+    await expect(card(page, "report")).toContainText("Cloud Run job");
+    await expect(card(page, "report").locator(".react-flow__handle.target")).toHaveCount(0);
+
+    await dragLink(page, "report", "cache");
+    await expect(page.locator(".edge-label").filter({ hasText: "CACHE_DB_* · rw" })).toHaveCount(2);
+    const tf = terraform(EDIT_EMPTY_REPO);
+    expect(tf).toContain('resource "google_cloud_run_v2_job" "report"');
+    expect(tf).toContain('resource "google_cloud_scheduler_job" "report"');
+    expect(tf).toContain('schedule = "0 3 * * *"');
+  });
+
   test("add a bucket, then drag from a service to it: bucket name and IAM grant", async ({ page }) => {
     await page.goto(EDIT_EMPTY_URL);
     await page.getByRole("button", { name: "Add", exact: true }).click();

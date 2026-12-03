@@ -297,3 +297,7 @@ test("public APIs calling each other, and a call cycle, stay tidy", async () => 
 test("an empty graph lays out to nothing", async () => {
   expect(await layoutGraph({ level: 1, nodes: [], relations: [] })).toEqual({ nodes: [], edges: [] });
 });
+
+test("a job sits with the apps", () => {
+  expect(zoneOf(node("job", "report"))).toBe("apps");
+});
