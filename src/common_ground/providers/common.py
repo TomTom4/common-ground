@@ -165,3 +165,13 @@ def add_bucket_links(graph: ConceptGraph, envs_by_service: dict[str, list[EnvVar
         for bucket, names in env_refs(envs, bucket_type, buckets).items():
             graph.link(Relation(RelationKind.LINK, f"service:{service}", f"bucket:{bucket}",
                                 {"access": access(service, bucket), "env": names}))
+
+
+QUEUE_MODES = ("send", "receive")
+
+
+def add_queue_links(graph: ConceptGraph, links: dict[str, dict[str, tuple[str, list[str]]]]) -> None:
+    """links: service -> queue -> (mode, env names)."""
+    for service, queues in links.items():
+        for queue, (mode, names) in sorted(queues.items()):
+            graph.link(Relation(RelationKind.LINK, f"service:{service}", f"queue:{queue}", {"mode": mode, "env": names}))

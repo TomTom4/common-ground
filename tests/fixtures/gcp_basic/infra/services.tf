@@ -24,6 +24,10 @@ resource "google_cloud_run_v2_service" "orders" {
         value = google_cloud_run_v2_service.billing.uri
       }
       env {
+        name  = "JOBS_TOPIC"
+        value = google_pubsub_topic.jobs.id
+      }
+      env {
         name  = "ASSETS_BUCKET"
         value = google_storage_bucket.assets.name
       }
@@ -50,6 +54,10 @@ resource "google_cloud_run_v2_service" "billing" {
       env {
         name  = "SENDGRID_URL"
         value = "https://api.sendgrid.com"
+      }
+      env {
+        name  = "JOBS_SUBSCRIPTION"
+        value = google_pubsub_subscription.jobs.id
       }
       env {
         name  = "EVENTS_MONGO_URI"

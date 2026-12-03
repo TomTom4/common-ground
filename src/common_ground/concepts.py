@@ -20,6 +20,7 @@ class Kind(StrEnum):
     THIRD_PARTY = "third_party"  # outside service we call but don't run (Stripe, ...)
     CACHE = "cache"  # in-memory key-value store (Redis)
     BUCKET = "bucket"  # private object storage: files, uploads
+    QUEUE = "queue"  # messages, each handled by one consumer (Pub/Sub, SQS)
 
 
 _LEVEL: dict[Kind, int] = {
@@ -29,6 +30,7 @@ _LEVEL: dict[Kind, int] = {
     Kind.THIRD_PARTY: 1,
     Kind.CACHE: 1,
     Kind.BUCKET: 1,
+    Kind.QUEUE: 1,
 }
 
 

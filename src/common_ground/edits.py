@@ -18,7 +18,7 @@ from common_ground import providers
 from common_ground.providers import atlas
 from common_ground import skeletons
 from common_ground.hcl_patch import HclDocument, PatchError
-from common_ground.providers.common import bucket_env, secret_env, secret_label, url_env
+from common_ground.providers.common import QUEUE_MODES, bucket_env, secret_env, secret_label, url_env
 from common_ground.terraform import has_provider, read_dir
 
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,48}$")
@@ -157,15 +157,35 @@ class UnlinkBucket:
     bucket: str
 
 
+@dataclass(frozen=True)
+class AddQueue:
+    name: str
+
+
+@dataclass(frozen=True)
+class LinkQueue:
+    """The service sends to the queue or receives from it, with an IAM grant. Linking again changes the mode."""
+
+    service: str
+    queue: str
+    mode: str = "send"
+
+
+@dataclass(frozen=True)
+class UnlinkQueue:
+    service: str
+    queue: str
+
+
 Edit = (AddDatabase | AddService | Link | Unlink | SetStack | Remove
         | AddStaticSite | Call | Uncall | UseThirdParty | DropThirdParty | AddCache | LinkCache | UnlinkCache
-        | AddBucket | LinkBucket | UnlinkBucket)
+        | AddBucket | LinkBucket | UnlinkBucket | AddQueue | LinkQueue | UnlinkQueue)
 
 # Changing these would mean rewriting app code or migrating data: not an infra edit.
 _IMMUTABLE = {Kind.SERVICE: {"framework"}, Kind.DATABASE: {"engine"},
-              Kind.STATIC_SITE: {"framework"}, Kind.THIRD_PARTY: set(), Kind.CACHE: {"engine"}, Kind.BUCKET: set()}
+              Kind.STATIC_SITE: {"framework"}, Kind.THIRD_PARTY: set(), Kind.CACHE: {"engine"}, Kind.BUCKET: set(), Kind.QUEUE: set()}
 _SETTABLE = {Kind.SERVICE: {"exposure", "min_instances", "max_instances", "image"}, Kind.DATABASE: {"size"},
-             Kind.STATIC_SITE: set(), Kind.THIRD_PARTY: set(), Kind.CACHE: {"size"}, Kind.BUCKET: set()}
+             Kind.STATIC_SITE: set(), Kind.THIRD_PARTY: set(), Kind.CACHE: {"size"}, Kind.BUCKET: set(), Kind.QUEUE: set()}
 
 
 @dataclass
@@ -456,8 +476,11 @@ def _plan_remove(e: Remove, graph: ConceptGraph, repo: Path, config: Config) -> 
     rel = node.source_refs[0].path
     if node.kind is Kind.SERVICE:
         for link in graph.relations_from(node.id):
-            if link.target.startswith(f"{Kind.BUCKET}:"):
-                _drop_grants(docs, repo, config, node.name, link.target.split(":", 1)[1])
+            kind, target = link.target.split(":", 1)
+            if kind == Kind.BUCKET:
+                _drop_grants(docs, repo, config, node.name, target)
+            elif kind == Kind.QUEUE:
+                _drop_grants(docs, repo, config, node.name, target, _prov(config).queue_grants)
         docs.set(rel, prov.remove_service(docs.get(rel), node.name))
         if (repo / config.paths.services / node.name).exists():
             notes.append(f"{config.paths.services}/{node.name} kept: delete the code yourself if you don't need it")
@@ -469,6 +492,8 @@ def _plan_remove(e: Remove, graph: ConceptGraph, repo: Path, config: Config) -> 
         docs.set(rel, prov.remove_cache(docs.get(rel), node.name))
     elif node.kind is Kind.BUCKET:
         docs.set(rel, prov.remove_bucket(docs.get(rel), node.name))
+    elif node.kind is Kind.QUEUE:
+        docs.set(rel, prov.remove_queue(docs.get(rel), node.name))
     elif node.kind is Kind.STATIC_SITE:
         docs.set(rel, prov.remove_site(docs.get(rel), node.name))
         if (repo / config.paths.sites / node.name).exists():
@@ -646,8 +671,9 @@ def _plan_add_bucket(e: AddBucket, graph: ConceptGraph, repo: Path, config: Conf
     return _Plan(writes, expected)
 
 
-def _drop_grants(docs: _Docs, repo: Path, config: Config, service: str, bucket: str) -> None:
-    for g in _prov(config).grants(read_dir(repo / config.paths.infra, repo), service, bucket):
+def _drop_grants(docs: _Docs, repo: Path, config: Config, service: str, target: str, find=None) -> None:
+    find = find or _prov(config).grants  # bucket grants by default
+    for g in find(read_dir(repo / config.paths.infra, repo), service, target):
         docs.set(g.path, docs.get(g.path).remove_block(("resource", g.type, g.label)))
 
 
@@ -688,6 +714,64 @@ def _plan_unlink_bucket(e: UnlinkBucket, graph: ConceptGraph, repo: Path, config
     return _Plan(docs.writes(), expected)
 
 
+# ---- queues -------------------------------------------------------------------------
+
+def _plan_add_queue(e: AddQueue, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
+    _check_name(e.name)
+    _check_new(graph, f"{Kind.QUEUE}:{e.name}")
+    prov = _prov(config)
+    rel = f"{config.paths.infra}/{prov.queue_file(e.name)}"
+    _check_free(repo, rel)
+
+    writes: dict[str, str | None] = {}
+    _bootstrap(repo, config, writes)
+    writes[rel] = prov.render_queue(e.name, config.region)
+
+    expected = graph.copy()
+    expected.add(Node.create(Kind.QUEUE, e.name, {}, [SourceRef(rel, f"{prov.QUEUE}.{e.name}")]))
+    return _Plan(writes, expected)
+
+
+def _plan_link_queue(e: LinkQueue, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
+    _check_choice("mode", e.mode, QUEUE_MODES)
+    svc = _existing(graph, f"{Kind.SERVICE}:{e.service}")
+    queue = _existing(graph, f"{Kind.QUEUE}:{e.queue}")
+    prov = _prov(config)
+    grant = prov.render_queue_grant(read_dir(repo / config.paths.infra, repo), svc.name, queue.name, e.mode)
+    if grant is None:
+        raise EditError("UNSUPPORTED_LAYOUT", f"{svc.id} has no task role to grant queue access to; add task_role_arn")
+    docs = _Docs(repo)
+    _drop_grants(docs, repo, config, svc.name, queue.name, prov.queue_grants)
+    rel = svc.source_refs[0].path
+    doc = docs.get(rel)
+    if _relation(graph, RelationKind.LINK, svc.id, queue.id):
+        doc = prov.patch_unlink_queue(doc, svc.name, queue.name)  # the env var may change with the mode
+    doc = prov.patch_link_queue(doc, svc.name, queue.name, e.mode)
+    docs.set(rel, doc.append_block(grant))
+
+    expected = graph.copy()
+    expected.unlink(svc.id, queue.id)
+    expected.link(Relation(RelationKind.LINK, svc.id, queue.id,
+                           {"mode": e.mode, "env": [prov.queue_env(queue.name, e.mode)]}))
+    return _Plan(docs.writes(), expected)
+
+
+def _plan_unlink_queue(e: UnlinkQueue, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
+    svc = _existing(graph, f"{Kind.SERVICE}:{e.service}")
+    queue = _existing(graph, f"{Kind.QUEUE}:{e.queue}")
+    if not _relation(graph, RelationKind.LINK, svc.id, queue.id):
+        raise EditError("NOT_LINKED", f"{svc.id} does not use {queue.id}")
+    prov = _prov(config)
+    docs = _Docs(repo)
+    _drop_grants(docs, repo, config, svc.name, queue.name, prov.queue_grants)
+    rel = svc.source_refs[0].path
+    docs.set(rel, prov.patch_unlink_queue(docs.get(rel), svc.name, queue.name))
+
+    expected = graph.copy()
+    expected.unlink(svc.id, queue.id)
+    return _Plan(docs.writes(), expected)
+
+
 _PLANNERS = {
     SetStack: _plan_set_stack,
     Remove: _plan_remove,
@@ -706,6 +790,9 @@ _PLANNERS = {
     AddBucket: _plan_add_bucket,
     LinkBucket: _plan_link_bucket,
     UnlinkBucket: _plan_unlink_bucket,
+    AddQueue: _plan_add_queue,
+    LinkQueue: _plan_link_queue,
+    UnlinkQueue: _plan_unlink_queue,
 }
 
 

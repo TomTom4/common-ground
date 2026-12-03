@@ -39,6 +39,9 @@ EDIT_OPS = {
     "add_bucket": edits.AddBucket,
     "link_bucket": edits.LinkBucket,
     "unlink_bucket": edits.UnlinkBucket,
+    "add_queue": edits.AddQueue,
+    "link_queue": edits.LinkQueue,
+    "unlink_queue": edits.UnlinkQueue,
 }
 
 

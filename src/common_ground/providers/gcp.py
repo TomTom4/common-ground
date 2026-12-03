@@ -9,7 +9,8 @@ from pathlib import Path
 from common_ground.concepts import ConceptGraph, Kind, Node, Relation, RelationKind, SourceRef
 from common_ground.config import Config
 from common_ground.providers import atlas
-from common_ground.providers.common import (EnvVar, add_app_relations, add_bucket_links, add_cache_links, bucket_env,
+from common_ground.providers.common import (EnvVar, add_app_relations, add_bucket_links, add_cache_links, add_queue_links,
+                                            bucket_env, env_prefix, env_refs,
                                             config_keys, secret_env,
                                             secret_label, site_config_local, url_env)
 from common_ground.stack import detect_framework, detect_site_framework, detect_ui
@@ -142,6 +143,7 @@ def to_graph(resources: list[Resource], locals_: dict, repo: Path, config: Confi
     envs = {r.label: _env_vars(r) for r in services}
     _add_caches(graph, resources, envs)
     _add_buckets(graph, resources, envs)
+    _add_queues(graph, resources, envs)
     configs = _add_sites(graph, resources, locals_, repo, config)
     secrets = {r.label: SourceRef(r.path, r.address) for r in resources if r.type == SECRET}
     add_app_relations(graph, envs, configs, SERVICE, secrets)
@@ -523,3 +525,112 @@ def patch_unlink_bucket(doc, service: str, bucket: str):
 
 def remove_bucket(doc, name: str):
     return doc.remove_block(("resource", BUCKET, name))
+
+
+# ---- queues: a Pub/Sub topic and its one subscription ---------------------------------
+
+TOPIC = "google_pubsub_topic"
+QUEUE = TOPIC  # the queue concept is read from its topic
+SUBSCRIPTION = "google_pubsub_subscription"
+TOPIC_IAM = "google_pubsub_topic_iam_member"
+SUBSCRIPTION_IAM = "google_pubsub_subscription_iam_member"
+
+
+def queue_file(name: str) -> str:
+    return f"{name}_queue.tf"
+
+
+def queue_env(queue: str, mode: str) -> str:
+    return f"{env_prefix(queue)}_{'TOPIC' if mode == 'send' else 'SUBSCRIPTION'}"
+
+
+def _subscriptions(resources: list[Resource]) -> dict[str, str]:
+    """subscription label -> its topic's label."""
+    out = {}
+    for r in resources:
+        if r.type == SUBSCRIPTION:
+            m = re.search(rf"{TOPIC}\.([\w-]+)\.", str(r.body.get("topic", "")))
+            if m:
+                out[r.label] = m.group(1)
+    return out
+
+
+def _add_queues(graph: ConceptGraph, resources: list[Resource], envs: dict[str, list[EnvVar]]) -> None:
+    topics = {r.label: r for r in resources if r.type == TOPIC}
+    for label, r in topics.items():
+        graph.add(Node.create(Kind.QUEUE, label, {}, [SourceRef(r.path, r.address)]))
+    subs = {s: t for s, t in _subscriptions(resources).items() if t in topics}
+    links: dict[str, dict[str, tuple[str, list[str]]]] = {}
+    for service, vars_ in envs.items():
+        found: dict[str, tuple[str, list[str]]] = {}
+        for topic, names in env_refs(vars_, TOPIC, set(topics)).items():
+            found[topic] = ("send", names)
+        for sub, names in env_refs(vars_, SUBSCRIPTION, set(subs)).items():
+            sent = found.get(subs[sub], ("", []))[1]
+            found[subs[sub]] = ("receive", sorted(set(sent) | set(names)))
+        links[service] = found
+    add_queue_links(graph, links)
+
+
+def render_queue(name: str, region: str) -> str:
+    return f'''\
+# Queue (Pub/Sub): apps send to the topic; the one subscription hands each message to one receiver.
+resource "{TOPIC}" "{name}" {{
+  name = "{name}"
+}}
+
+resource "{SUBSCRIPTION}" "{name}" {{
+  name  = "{name}"
+  topic = {TOPIC}.{name}.id
+}}
+'''
+
+
+def queue_grants(resources: list[Resource], service: str, queue: str) -> list[Resource]:
+    member = f"{SERVICE}.{service}."
+    subs = {s for s, t in _subscriptions(resources).items() if t == queue}
+    out = []
+    for r in resources:
+        if member not in str(r.body.get("member", "")):
+            continue
+        if r.type == TOPIC_IAM and f"{TOPIC}.{queue}." in str(r.body.get("topic", "")):
+            out.append(r)
+        if r.type == SUBSCRIPTION_IAM and any(f"{SUBSCRIPTION}.{s}." in str(r.body.get("subscription", "")) for s in subs):
+            out.append(r)
+    return out
+
+
+def render_queue_grant(resources: list[Resource], service: str, queue: str, mode: str) -> str | None:
+    member = f'"serviceAccount:${{{SERVICE}.{service}.template[0].service_account}}"'
+    if mode == "send":
+        return f'''\
+resource "{TOPIC_IAM}" "{service}_{queue}" {{
+  topic  = {TOPIC}.{queue}.id
+  role   = "roles/pubsub.publisher"
+  member = {member}
+}}
+'''
+    return f'''\
+resource "{SUBSCRIPTION_IAM}" "{service}_{queue}" {{
+  subscription = {SUBSCRIPTION}.{queue}.id
+  role         = "roles/pubsub.subscriber"
+  member       = {member}
+}}
+'''
+
+
+def patch_link_queue(doc, service: str, queue: str, mode: str):
+    ref = f"{TOPIC}.{queue}.id" if mode == "send" else f"{SUBSCRIPTION}.{queue}.id"
+    return doc.append_child_block(_containers(service), render_env(queue_env(queue, mode), ref))
+
+
+def patch_unlink_queue(doc, service: str, queue: str):
+    refs = (f"{TOPIC}.{queue}.", f"{SUBSCRIPTION}.{queue}.")
+    return doc.remove_child_blocks(_containers(service), "env", lambda t: any(r in t for r in refs))
+
+
+def remove_queue(doc, name: str):
+    for rtype in (SUBSCRIPTION, TOPIC):
+        if doc.has_block(("resource", rtype, name)):
+            doc = doc.remove_block(("resource", rtype, name))
+    return doc

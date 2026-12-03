@@ -44,6 +44,8 @@ def test_gcp_basic_golden():
     expected.add(Node.create(Kind.THIRD_PARTY, "sendgrid", {}, []))
     expected.add(Node.create(Kind.CACHE, "sessions", {"engine": "redis", "size": "small"},
                              [SourceRef("infra/cache.tf", "google_redis_instance.sessions")]))
+    expected.add(Node.create(Kind.QUEUE, "jobs", {},
+                             [SourceRef("infra/queue.tf", "google_pubsub_topic.jobs")]))
     expected.add(Node.create(Kind.BUCKET, "assets", {},
                              [SourceRef("infra/services.tf", "google_storage_bucket.assets")]))
     # env var reference and Cloud SQL volume both count as a link
@@ -53,6 +55,10 @@ def test_gcp_basic_golden():
     expected.link(Relation(RelationKind.LINK, "service:billing", "database:events", {"access": "rw"}))
     # an env var referencing a cache links the app to it
     expected.link(Relation(RelationKind.LINK, "service:orders", "cache:sessions", {"env": ["SESSIONS_URL"]}))
+    # a queue: the app holding the topic sends, the one holding the subscription receives
+    expected.link(Relation(RelationKind.LINK, "service:orders", "queue:jobs", {"mode": "send", "env": ["JOBS_TOPIC"]}))
+    expected.link(Relation(RelationKind.LINK, "service:billing", "queue:jobs",
+                           {"mode": "receive", "env": ["JOBS_SUBSCRIPTION"]}))
     # an env var naming a bucket links the app to it; its IAM grant says read-only or read-write
     expected.link(Relation(RelationKind.LINK, "service:orders", "bucket:assets",
                            {"access": "ro", "env": ["ASSETS_BUCKET"]}))
@@ -112,15 +118,17 @@ def test_invalid_hcl_is_a_typed_error_naming_the_file(repo):
 
 
 
-def _frozen(props):
+def _frozen(props, skip=("image",)):
     # the image names a cloud-specific registry: not part of what must match across clouds
-    return tuple(sorted((k, tuple(v) if isinstance(v, list) else v) for k, v in props.items() if k != "image"))
+    return tuple(sorted((k, tuple(v) if isinstance(v, list) else v) for k, v in props.items() if k not in skip))
 
 
 def _shape(graph: ConceptGraph):
     """Concepts without code locations: what must be equal across clouds."""
     nodes = {(n.id, _frozen(n.props)) for n in graph.nodes_at(1)}
-    links = {(r.kind, r.source, r.target, _frozen(r.props))
+    # queues are native per cloud: their env vars differ (JOBS_TOPIC on GCP, JOBS_QUEUE_URL on AWS)
+    links = {(r.kind, r.source, r.target,
+              _frozen(r.props, ("image", "env") if r.target.startswith("queue:") else ("image",)))
              for n in graph.nodes_at(1) for r in graph.relations_from(n.id)}
     return nodes, links
 
@@ -144,6 +152,7 @@ def test_aws_source_refs_point_at_ecs_rds_s3_and_secrets_manager():
     assert g.get("third_party:stripe").source_refs[0] == SourceRef(
         "infra/secrets.tf", "aws_secretsmanager_secret.stripe_api_key")
     assert g.get("cache:sessions").source_refs[0] == SourceRef("infra/cache.tf", "aws_elasticache_cluster.sessions")
+    assert g.get("queue:jobs").source_refs[0] == SourceRef("infra/queue.tf", "aws_sqs_queue.jobs")
     assert g.get("bucket:assets").source_refs[0] == SourceRef("infra/services.tf", "aws_s3_bucket.assets")
 
 

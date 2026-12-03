@@ -472,3 +472,67 @@ def test_aws_services_get_a_task_role(tmp_path):
     text = (tmp_path / "infra" / "api.tf").read_text()
     assert 'resource "aws_iam_role" "api_task"' in text
     assert "task_role_arn            = aws_iam_role.api_task.arn" in text
+
+
+# ---- queue ---------------------------------------------------------------------------
+
+from common_ground.edits import AddQueue, LinkQueue, UnlinkQueue  # noqa: E402
+
+QUEUE_ENV = {"gcp": {"send": "JOBS_TOPIC", "receive": "JOBS_SUBSCRIPTION"},
+             "aws": {"send": "JOBS_QUEUE_URL", "receive": "JOBS_QUEUE_URL"}}
+
+
+def provider_of(repo):
+    return "aws" if "aws" in (repo / CONFIG_FILE).read_text() else "gcp"
+
+
+def test_queue_scenario(empty):
+    env = QUEUE_ENV[provider_of(empty)]
+    apply(empty, AddService("api", framework="fastapi"))
+    apply(empty, AddService("mailer", framework="fastapi"))
+    apply(empty, AddQueue("jobs"))
+    assert extract(empty).get("queue:jobs").props == {}
+    fmt_clean(empty)
+
+    apply(empty, LinkQueue("api", "jobs", mode="send"))
+    apply(empty, LinkQueue("mailer", "jobs", mode="receive"))
+    rels = relations(empty)
+    assert rels[("link", "service:api", "queue:jobs")] == {"mode": "send", "env": [env["send"]]}
+    assert rels[("link", "service:mailer", "queue:jobs")] == {"mode": "receive", "env": [env["receive"]]}
+    fmt_clean(empty)
+
+    apply(empty, LinkQueue("api", "jobs", mode="receive"))  # linking again changes the mode
+    assert relations(empty)[("link", "service:api", "queue:jobs")]["mode"] == "receive"
+
+    with pytest.raises(EditError) as e:
+        apply(empty, Remove("queue:jobs"))
+    assert e.value.code == "IN_USE"
+
+    apply(empty, UnlinkQueue("api", "jobs"))
+    apply(empty, Remove("service:mailer"))  # its grant goes with it
+    assert relations(empty) == {}
+    apply(empty, Remove("queue:jobs"))
+    apply(empty, Remove("service:api"))
+    assert sorted(p.name for p in (empty / "infra").iterdir()) == ["providers.tf"]
+
+
+@pytest.mark.parametrize("edit, code", [
+    (AddQueue("Bad Name"), "INVALID_NAME"),
+    (LinkQueue("api", "q", mode="both"), "INVALID_VALUE"),
+    (LinkQueue("api", "ghost"), "UNKNOWN_NODE"),
+    (UnlinkQueue("api", "q"), "NOT_LINKED"),
+])
+def test_queue_refusals(empty, edit, code):
+    apply(empty, AddService("api", framework="fastapi"))
+    apply(empty, AddQueue("q"))
+    with pytest.raises(EditError) as e:
+        apply(empty, edit)
+    assert e.value.code == code
+
+
+def test_gcp_queue_is_a_topic_with_one_subscription(tmp_path):
+    (tmp_path / CONFIG_FILE).write_text('provider = "gcp"\n')
+    apply(tmp_path, AddQueue("jobs"))
+    text = (tmp_path / "infra" / "jobs_queue.tf").read_text()
+    assert 'resource "google_pubsub_topic" "jobs"' in text
+    assert 'resource "google_pubsub_subscription" "jobs"' in text

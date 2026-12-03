@@ -15,7 +15,8 @@ from typing import Any
 from common_ground.concepts import ConceptGraph, Kind, Node, Relation, RelationKind, SourceRef
 from common_ground.config import Config
 from common_ground.providers import atlas
-from common_ground.providers.common import (EnvVar, add_app_relations, add_bucket_links, add_cache_links, bucket_env,
+from common_ground.providers.common import (EnvVar, add_app_relations, add_bucket_links, add_cache_links, add_queue_links,
+                                            bucket_env, env_prefix, env_refs,
                                             config_keys, secret_env,
                                             secret_label, site_config_local, url_env)
 from common_ground.stack import detect_framework, detect_site_framework, detect_ui
@@ -126,6 +127,7 @@ def to_graph(resources: list[Resource], locals_: dict[str, tuple[Any, str]], rep
                               [SourceRef(r.path, r.address)]))
     add_cache_links(graph, envs, CACHE, set(caches))
     _add_buckets(graph, resources, envs, set(configs) | {n.name for n in graph.nodes_at(1) if n.kind is Kind.STATIC_SITE})
+    _add_queues(graph, resources, envs)
     add_app_relations(graph, envs, configs, SERVICE, secrets)
     return graph
 
@@ -558,12 +560,7 @@ def _task_role(resources: list[Resource], service: str) -> str | None:
 
 def grants(resources: list[Resource], service: str, bucket: str) -> list[Resource]:
     """The role policies giving this app's task role access to this bucket."""
-    role = _task_role(resources, service)
-    if role is None:
-        return []
-    return [r for r in resources if r.type == ROLE_POLICY
-            and f"{ROLE}.{role}." in str(r.body.get("role", ""))
-            and f"{BUCKET}.{bucket}." in json.dumps(r.body.get("policy", ""))]
+    return _role_policies(resources, service, f"{BUCKET}.{bucket}.")
 
 
 def render_grant(resources: list[Resource], service: str, bucket: str, access: str) -> str | None:
@@ -601,3 +598,90 @@ def remove_bucket(doc, name: str):
         if doc.has_block(("resource", rtype, name)):
             doc = doc.remove_block(("resource", rtype, name))
     return doc
+
+
+# ---- queues: SQS -----------------------------------------------------------------------
+
+QUEUE = "aws_sqs_queue"
+SEND_ACTIONS = ["sqs:SendMessage"]
+RECEIVE_ACTIONS = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes", "sqs:ChangeMessageVisibility"]
+
+
+def queue_file(name: str) -> str:
+    return f"{name}_queue.tf"
+
+
+def queue_env(queue: str, mode: str) -> str:
+    return f"{env_prefix(queue)}_QUEUE_URL"
+
+
+def _role_policies(resources: list[Resource], service: str, ref: str) -> list[Resource]:
+    """Policies on the app's task role that mention `ref` (e.g. "aws_sqs_queue.jobs.")."""
+    role = _task_role(resources, service)
+    if role is None:
+        return []
+    return [r for r in resources if r.type == ROLE_POLICY
+            and f"{ROLE}.{role}." in str(r.body.get("role", ""))
+            and ref in json.dumps(r.body.get("policy", ""))]
+
+
+def _add_queues(graph: ConceptGraph, resources: list[Resource], envs: dict[str, list[EnvVar]]) -> None:
+    queues = {r.label: r for r in resources if r.type == QUEUE}
+    for label, r in queues.items():
+        graph.add(Node.create(Kind.QUEUE, label, {}, [SourceRef(r.path, r.address)]))
+    links = {}
+    for service, vars_ in envs.items():
+        found = {}
+        for queue, names in env_refs(vars_, QUEUE, set(queues)).items():
+            grants = queue_grants(resources, service, queue)
+            receives = any("sqs:ReceiveMessage" in json.dumps(g.body) for g in grants)
+            found[queue] = ("receive" if receives else "send", names)
+        links[service] = found
+    add_queue_links(graph, links)
+
+
+def render_queue(name: str, region: str) -> str:
+    return f'''\
+# Queue (SQS): each message goes to one receiver.
+resource "{QUEUE}" "{name}" {{
+  name = "{name}"
+}}
+'''
+
+
+def queue_grants(resources: list[Resource], service: str, queue: str) -> list[Resource]:
+    return _role_policies(resources, service, f"{QUEUE}.{queue}.")
+
+
+def render_queue_grant(resources: list[Resource], service: str, queue: str, mode: str) -> str | None:
+    role = _task_role(resources, service)
+    if role is None:
+        return None
+    actions = ", ".join(f'"{a}"' for a in (SEND_ACTIONS if mode == "send" else RECEIVE_ACTIONS))
+    return f'''\
+resource "{ROLE_POLICY}" "{service}_{queue}" {{
+  name = "{service}-{queue}"
+  role = {ROLE}.{role}.id
+  policy = jsonencode({{
+    Version = "2012-10-17"
+    Statement = [{{
+      Effect   = "Allow"
+      Action   = [{actions}]
+      Resource = {QUEUE}.{queue}.arn
+    }}]
+  }})
+}}
+'''
+
+
+def patch_link_queue(doc, service: str, queue: str, mode: str):
+    return doc.set_object_key(("locals",), env_local(service), queue_env(queue, mode), f"{QUEUE}.{queue}.url")
+
+
+def patch_unlink_queue(doc, service: str, queue: str):
+    ref = f"{QUEUE}.{queue}."
+    return doc.remove_object_keys(("locals",), env_local(service), lambda k, v: ref in v)
+
+
+def remove_queue(doc, name: str):
+    return doc.remove_block(("resource", QUEUE, name))

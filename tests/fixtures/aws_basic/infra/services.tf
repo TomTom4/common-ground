@@ -39,6 +39,7 @@ locals {
     BILLING_URL   = "http://${aws_ecs_service.billing.name}.internal:8080" # calls billing
     SESSIONS_URL  = "redis://${aws_elasticache_cluster.sessions.cache_nodes[0].address}:6379"
     ASSETS_BUCKET = aws_s3_bucket.assets.bucket
+    JOBS_QUEUE_URL = aws_sqs_queue.jobs.url
   }
 }
 
@@ -53,12 +54,14 @@ resource "aws_ecs_service" "billing" {
 
 resource "aws_ecs_task_definition" "billing" {
   family = "billing"
+  task_role_arn = aws_iam_role.billing.arn
   container_definitions = jsonencode([{
     name  = "billing"
     image = "acme/billing:latest"
     environment = [
       { name = "DATABASE_HOST", value = aws_db_instance.main.address },
       { name = "SENDGRID_URL", value = "https://api.sendgrid.com" },
+      { name = "JOBS_QUEUE_URL", value = aws_sqs_queue.jobs.url },
       { name = "EVENTS_MONGO_URI", value = mongodbatlas_advanced_cluster.events.connection_strings[0].standard_srv },
     ]
     secrets = [{ name = "STRIPE_API_KEY", valueFrom = aws_secretsmanager_secret.stripe_api_key.arn }]
