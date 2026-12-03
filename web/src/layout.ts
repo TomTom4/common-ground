@@ -1,5 +1,5 @@
 /**
- * Left-to-right layout: users reach -> apps (in call order) -> data & third parties.
+ * Left-to-right layout: users reach -> apps (in call order) -> data, with third parties under it.
  *
  * ELK's layered algorithm places the cards (one partition per zone) and routes
  * every link orthogonally through the gaps, so no link runs over or under a card.
@@ -10,7 +10,7 @@ import type { Edge, Node } from "@xyflow/react";
 import type { ConceptNode, ConceptRelation, Graph } from "@/api";
 
 export const CARD = { width: 200, height: 64 };
-export const ZONES = ["Users reach", "Apps", "Data & third parties"] as const;
+export const ZONES = ["Users reach", "Apps", "Data", "Third parties"] as const;
 const ZONE_PAD = { x: 24, top: 44, bottom: 24 };
 
 export type Point = { x: number; y: number };
@@ -21,20 +21,19 @@ export type RoutedData = { points: Point[]; label?: LabelBox; relation: ConceptR
 export type LaidOut = { nodes: Node<ConceptData | ZoneData>[]; edges: Edge<RoutedData>[] };
 
 /** Users reach = what is exposed to users: static sites, and public services (one column,
- *  sites on top). Internal services are apps. Exposure alone decides. */
+ *  sites on top). Internal services are apps. Exposure alone decides. Data (databases and
+ *  caches) and third parties share the last column, as two panels: third parties under. */
 export function zoneOf(c: ConceptNode, _graph?: Graph): number {
   if (c.kind === "static_site") return 0;
   if (c.kind === "service") return c.props.exposure === "public" ? 0 : 1;
-  return 2;
+  return c.kind === "third_party" ? 3 : 2;
 }
 
-/** ELK column groups, left to right. Caches get their own, between the apps and the databases:
- *  a cache is a bridge in front of the data. Third parties sit under the databases. */
-function partitionOf(c: ConceptNode, graph: Graph): number {
-  const zone = zoneOf(c, graph);
-  if (zone < 2) return zone;
-  return c.kind === "cache" ? 2 : 3;
-}
+/** ELK column groups, left to right: users reach, apps, then data and third parties together. */
+const partitionOf = (c: ConceptNode, graph: Graph) => Math.min(zoneOf(c, graph), 2);
+
+// An invisible card between the data and the third parties, so their two panels don't touch.
+const SPACER = { id: "spacer", width: CARD.width, height: ZONE_PAD.top + ZONE_PAD.bottom };
 
 // Sites first, so they sit on top of the public services in the users column.
 const ORDER: Record<ConceptNode["kind"], number> = { static_site: 0, service: 1, database: 2, cache: 3, third_party: 4 };
@@ -94,7 +93,7 @@ export async function layoutGraph(graph: Graph): Promise<LaidOut> {
         "elk.portConstraints": "FIXED_SIDE",
         // users reach is the first column; databases & third parties the last, whatever links them
         ...(zoneOf(n, graph) === 0 ? { "elk.layered.layering.layerConstraint": "FIRST" } : {}),
-        ...(partitionOf(n, graph) === 3 ? { "elk.layered.layering.layerConstraint": "LAST" } : {}),
+        ...(partitionOf(n, graph) === 2 ? { "elk.layered.layering.layerConstraint": "LAST" } : {}),
       },
       ports: [
         { id: `${n.id}>in`, layoutOptions: { "elk.port.side": "WEST" } },
@@ -106,9 +105,17 @@ export async function layoutGraph(graph: Graph): Promise<LaidOut> {
       return { id: `e${i}`, sources: [`${r.source}>out`], targets: [`${r.target}>in`], labels: [{ text, ...labelSize(text) }] };
     }),
   };
+  const zones = new Set(ordered.map((n) => zoneOf(n, graph)));
+  if (zones.has(2) && zones.has(3)) {
+    const firstThirdParty = root.children!.findIndex((c) => c.id.startsWith("third_party:"));
+    root.children!.splice(firstThirdParty, 0, {
+      ...SPACER,
+      layoutOptions: { "elk.partitioning.partition": "2", "elk.layered.layering.layerConstraint": "LAST" },
+    });
+  }
   const out = await elk.layout(root);
 
-  const nodes: Node<ConceptData | ZoneData>[] = (out.children ?? []).map((c) => ({
+  const nodes: Node<ConceptData | ZoneData>[] = (out.children ?? []).filter((c) => c.id !== SPACER.id).map((c) => ({
     id: c.id,
     type: "concept",
     position: { x: c.x ?? 0, y: c.y ?? 0 },
@@ -167,7 +174,8 @@ function columnRoute(r: ConceptRelation, from: Point, to: Point, cards: Node[], 
   return [points, { x: gutter - 6 - size.width, y: (y1 + y2) / 2 - size.height / 2, ...size, text }];
 }
 
-/** One background panel per zone, spanning its cards' columns and the full height. */
+/** One background panel per zone, spanning its cards' columns and the full height. Data and
+ *  third parties share a column, so they split it: data on top, third parties under. */
 function zoneNodes(cards: Node<ConceptData | ZoneData>[], graph: Graph): Node<ZoneData>[] {
   if (cards.length === 0) return [];
   const zoneOfId = new Map(graph.nodes.map((n) => [n.id, zoneOf(n, graph)]));
@@ -179,12 +187,15 @@ function zoneNodes(cards: Node<ConceptData | ZoneData>[], graph: Graph): Node<Zo
     if (inZone.length === 0) return;
     const left = Math.min(...inZone.map((c) => c.position.x)) - ZONE_PAD.x;
     const right = Math.max(...inZone.map((c) => c.position.x + CARD.width)) + ZONE_PAD.x;
+    const shared = cards.some((c) => zoneOfId.get(c.id) === (z === 2 ? 3 : 2));
+    const y0 = z === 3 && shared ? Math.min(...inZone.map((c) => c.position.y)) - ZONE_PAD.top : top;
+    const y1 = z === 2 && shared ? Math.max(...inZone.map((c) => c.position.y + CARD.height)) + ZONE_PAD.bottom : bottom;
     out.push({
       id: `zone:${z}`,
       type: "zone",
-      position: { x: left, y: top },
-      style: { width: right - left, height: bottom - top },
-      data: { label, width: right - left, height: bottom - top },
+      position: { x: left, y: y0 },
+      style: { width: right - left, height: y1 - y0 },
+      data: { label, width: right - left, height: y1 - y0 },
       draggable: false,
       selectable: false,
       zIndex: -1,

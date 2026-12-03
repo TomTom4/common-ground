@@ -15,7 +15,7 @@ test("a GCP repo shows every concept, left to right, with tidy links", async ({ 
 
   // zones read left to right
   const x = async (name: string) => (await page.getByText(name, { exact: true }).boundingBox())!.x;
-  const zones = ["Users reach", "Apps", "Data & third parties"];
+  const zones = ["Users reach", "Apps", "Data", "Third parties"];
   for (const z of zones) await expect(page.getByText(z, { exact: true })).toBeVisible();
   expect(await x("web")).toBeLessThan(await x("billing"));
   expect(await x("billing")).toBeLessThan(await x("stripe"));

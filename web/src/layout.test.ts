@@ -44,8 +44,8 @@ describe("zones", () => {
     expect(zone("service:api")).toBe(1); // internal
     expect(zone("service:billing")).toBe(1); // serves UI, but internal: nobody reaches it
     expect(zone("database:main")).toBe(2);
-    expect(zone("third_party:stripe")).toBe(2);
-    expect(zoneOf(node("cache", "sessions"))).toBe(2);
+    expect(zoneOf(node("cache", "sessions"))).toBe(2); // data
+    expect(zone("third_party:stripe")).toBe(3);
   });
 
   test("exposure alone decides: public is in users reach even behind a web app", () => {
@@ -161,22 +161,28 @@ describe("layout", async () => {
     const left = (ids: string[]) => Math.min(...ids.map((id) => box(id).x));
     expect(right(["static_site:web", "service:orders"])).toBeLessThan(left(["service:billing", "service:api", "service:pricing"]));
     expect(right(["service:billing", "service:api", "service:pricing"])).toBeLessThan(
-      left(["database:main", "database:analytics", "third_party:stripe", "third_party:sendgrid"]),
+      left(["database:main", "database:analytics", "cache:sessions", "third_party:stripe", "third_party:sendgrid"]),
     );
   });
 
-  test("databases and third parties share the last column, linked or not; third parties under", () => {
-    const xs = ["database:main", "database:analytics", "third_party:stripe", "third_party:sendgrid"].map((id) => box(id).x);
+  test("data (databases and caches) and third parties share the last column, linked or not", () => {
+    const xs = ["database:main", "database:analytics", "cache:sessions", "third_party:stripe", "third_party:sendgrid"].map((id) => box(id).x);
     expect(new Set(xs).size).toBe(1);
-    const lowestDb = Math.max(box("database:main").y, box("database:analytics").y);
-    expect(box("third_party:stripe").y).toBeGreaterThan(lowestDb);
-    expect(box("third_party:sendgrid").y).toBeGreaterThan(lowestDb);
   });
 
-  test("a cache is a bridge: its own column between the apps and the databases", () => {
-    const appsRight = Math.max(...["service:billing", "service:api", "service:pricing"].map((id) => box(id).x + CARD.width));
-    expect(box("cache:sessions").x).toBeGreaterThan(appsRight);
-    expect(box("cache:sessions").x + CARD.width).toBeLessThan(box("database:main").x);
+  test("data and third parties are two panels, third parties under data", () => {
+    const zone = (label: string) => laid.nodes.find((n) => n.type === "zone" && (n.data as { label: string }).label === label)!;
+    const [data, tp] = [zone("Data"), zone("Third parties")];
+    expect(data.position.x).toBe(tp.position.x);
+    const dataBottom = data.position.y + (data.data as { height: number }).height;
+    expect(tp.position.y).toBeGreaterThan(dataBottom);
+    const inside = (id: string, z: typeof data) => {
+      const { width, height } = z.data as { width: number; height: number };
+      const b = box(id);
+      return b.x >= z.position.x && b.x + CARD.width <= z.position.x + width && b.y >= z.position.y && b.y + CARD.height <= z.position.y + height;
+    };
+    for (const id of ["database:main", "database:analytics", "cache:sessions"]) expect(inside(id, data), id).toBe(true);
+    for (const id of ["third_party:stripe", "third_party:sendgrid"]) expect(inside(id, tp), id).toBe(true);
   });
 
   test("users reach is one column: sites on top, public services under them", () => {
@@ -190,7 +196,7 @@ describe("layout", async () => {
 
   test("zones are drawn behind the cards, with their names", () => {
     const zones = laid.nodes.filter((n) => n.type === "zone").map((n) => (n.data as { label: string }).label);
-    expect(zones).toEqual(["Users reach", "Apps", "Data & third parties"]);
+    expect(zones).toEqual(["Users reach", "Apps", "Data", "Third parties"]);
   });
 
   test("links never run over or under a card", () => {
