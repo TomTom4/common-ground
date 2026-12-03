@@ -44,6 +44,8 @@ def test_gcp_basic_golden():
     expected.add(Node.create(Kind.THIRD_PARTY, "sendgrid", {}, []))
     expected.add(Node.create(Kind.CACHE, "sessions", {"engine": "redis", "size": "small"},
                              [SourceRef("infra/cache.tf", "google_redis_instance.sessions")]))
+    expected.add(Node.create(Kind.BUCKET, "assets", {},
+                             [SourceRef("infra/services.tf", "google_storage_bucket.assets")]))
     # env var reference and Cloud SQL volume both count as a link
     expected.link(Relation(RelationKind.LINK, "service:orders", "database:main", {"access": "rw"}))
     expected.link(Relation(RelationKind.LINK, "service:billing", "database:main", {"access": "rw"}))
@@ -51,6 +53,9 @@ def test_gcp_basic_golden():
     expected.link(Relation(RelationKind.LINK, "service:billing", "database:events", {"access": "rw"}))
     # an env var referencing a cache links the app to it
     expected.link(Relation(RelationKind.LINK, "service:orders", "cache:sessions", {"env": ["SESSIONS_URL"]}))
+    # an env var naming a bucket links the app to it; its IAM grant says read-only or read-write
+    expected.link(Relation(RelationKind.LINK, "service:orders", "bucket:assets",
+                           {"access": "ro", "env": ["ASSETS_BUCKET"]}))
     # an env var holding another app's URL is a call; so is a key in a site's config.json
     expected.link(Relation(RelationKind.CALL, "service:orders", "service:billing", {"env": ["BILLING_URL"]}))
     expected.link(Relation(RelationKind.CALL, "static_site:web", "service:orders", {"env": ["ORDERS_URL"]}))
@@ -139,6 +144,7 @@ def test_aws_source_refs_point_at_ecs_rds_s3_and_secrets_manager():
     assert g.get("third_party:stripe").source_refs[0] == SourceRef(
         "infra/secrets.tf", "aws_secretsmanager_secret.stripe_api_key")
     assert g.get("cache:sessions").source_refs[0] == SourceRef("infra/cache.tf", "aws_elasticache_cluster.sessions")
+    assert g.get("bucket:assets").source_refs[0] == SourceRef("infra/services.tf", "aws_s3_bucket.assets")
 
 
 @pytest.mark.parametrize("gb, size", [(1, "small"), (5, "medium"), (20, "large")])

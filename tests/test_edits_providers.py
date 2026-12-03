@@ -379,3 +379,82 @@ def test_sql_and_nosql_side_by_side(empty):
     assert shape(empty)[1] == {("service:api", "database:main"): "rw", ("service:api", "database:events"): "rw"}
     apply(empty, Unlink("api", "main"))
     assert shape(empty)[1] == {("service:api", "database:events"): "rw"}
+
+
+# ---- bucket --------------------------------------------------------------------------
+
+from common_ground.edits import AddBucket, LinkBucket, UnlinkBucket  # noqa: E402
+
+
+def test_bucket_scenario(empty):
+    apply(empty, AddService("api", framework="fastapi"))
+    apply(empty, AddBucket("uploads"))
+    assert extract(empty).get("bucket:uploads").props == {}
+    fmt_clean(empty)
+
+    apply(empty, LinkBucket("api", "uploads", access="ro"))
+    assert relations(empty)[("link", "service:api", "bucket:uploads")] == {"access": "ro", "env": ["UPLOADS_BUCKET"]}
+    fmt_clean(empty)
+    apply(empty, LinkBucket("api", "uploads", access="rw"))
+    assert relations(empty)[("link", "service:api", "bucket:uploads")] == {"access": "rw", "env": ["UPLOADS_BUCKET"]}
+    fmt_clean(empty)
+
+    with pytest.raises(EditError) as e:
+        apply(empty, Remove("bucket:uploads"))
+    assert e.value.code == "IN_USE"
+
+    apply(empty, UnlinkBucket("api", "uploads"))
+    assert relations(empty) == {}
+    apply(empty, Remove("bucket:uploads"))
+    apply(empty, Remove("service:api"))
+    assert ids(empty) == []
+    assert sorted(p.name for p in (empty / "infra").iterdir()) == ["providers.tf"]
+
+
+def test_removing_a_service_takes_its_bucket_grants_with_it(empty):
+    apply(empty, AddService("api", framework="fastapi"))
+    apply(empty, AddBucket("uploads"))
+    apply(empty, LinkBucket("api", "uploads", access="rw"))
+    apply(empty, Remove("service:api"))
+    assert ids(empty) == ["bucket:uploads"]
+    text = "\n".join(p.read_text() for p in (empty / "infra").glob("*.tf"))
+    assert "api" not in text.replace("aws", "")  # no grant left pointing at a removed app
+    fmt_clean(empty)
+
+
+def test_a_bucket_is_not_a_static_site(empty):
+    apply(empty, AddStaticSite("web", framework="react"))
+    apply(empty, AddBucket("uploads"))
+    assert sorted(ids(empty)) == ["bucket:uploads", "static_site:web"]
+
+
+@pytest.mark.parametrize("edit, code", [
+    (AddBucket("Bad Name"), "INVALID_NAME"),
+    (LinkBucket("api", "b", access="admin"), "INVALID_VALUE"),
+    (LinkBucket("api", "ghost"), "UNKNOWN_NODE"),
+    (UnlinkBucket("api", "b"), "NOT_LINKED"),
+])
+def test_bucket_refusals(empty, edit, code):
+    apply(empty, AddService("api", framework="fastapi"))
+    apply(empty, AddBucket("b"))
+    with pytest.raises(EditError) as e:
+        apply(empty, edit)
+    assert e.value.code == code
+
+
+@pytest.mark.parametrize("fixture", ["gcp_basic", "aws_basic"])
+def test_hand_written_bucket_link_can_change_and_go(fixture, tmp_path):
+    repo = tmp_path / "r"
+    shutil.copytree(FIXTURES / fixture, repo)
+    apply(repo, LinkBucket("orders", "assets", access="rw"))
+    assert relations(repo)[("link", "service:orders", "bucket:assets")]["access"] == "rw"
+    apply(repo, UnlinkBucket("orders", "assets"))
+    assert ("link", "service:orders", "bucket:assets") not in relations(repo)
+
+
+def test_aws_services_get_a_task_role(tmp_path):
+    (tmp_path / CONFIG_FILE).write_text('provider = "aws"\n')
+    apply(tmp_path, AddService("api", framework="fastapi"))
+    text = (tmp_path / "infra" / "api.tf").read_text()
+    assert 'resource "aws_iam_role" "api_task"' in text
+    assert "task_role_arn            = aws_iam_role.api_task.arn" in text

@@ -8,7 +8,8 @@ from pathlib import Path
 
 from common_ground.concepts import ConceptGraph, Kind, Node, Relation, RelationKind, SourceRef
 from common_ground.config import Config
-from common_ground.providers.common import (EnvVar, add_app_relations, add_cache_links, config_keys, secret_env,
+from common_ground.providers.common import (EnvVar, add_app_relations, add_bucket_links, add_cache_links, bucket_env,
+                                            config_keys, secret_env,
                                             secret_label, site_config_local, url_env)
 from common_ground.stack import detect_framework, detect_site_framework, detect_ui
 from common_ground.terraform import Resource, block, unquote
@@ -140,6 +141,7 @@ def to_graph(resources: list[Resource], locals_: dict, repo: Path, config: Confi
             graph.link(Relation(RelationKind.LINK, f"service:{r.label}", f"database:{name}", {"access": access}))
     envs = {r.label: _env_vars(r) for r in services}
     _add_caches(graph, resources, envs)
+    _add_buckets(graph, resources, envs)
     configs = _add_sites(graph, resources, locals_, repo, config)
     secrets = {r.label: SourceRef(r.path, r.address) for r in resources if r.type == SECRET}
     add_app_relations(graph, envs, configs, SERVICE, secrets)
@@ -157,6 +159,18 @@ def _add_caches(graph: ConceptGraph, resources: list[Resource], envs: dict[str, 
                               {"engine": "redis", "size": _cache_size(float(r.body.get("memory_size_gb", 1)))},
                               [SourceRef(r.path, r.address)]))
     add_cache_links(graph, envs, CACHE, set(caches))
+
+
+def _add_buckets(graph: ConceptGraph, resources: list[Resource], envs: dict[str, list[EnvVar]]) -> None:
+    buckets = {r.label: r for r in resources if r.type == BUCKET and "website" not in r.body}
+    for label, r in buckets.items():
+        graph.add(Node.create(Kind.BUCKET, label, {}, [SourceRef(r.path, r.address)]))
+
+    def access(service: str, bucket: str) -> str:
+        roles = {unquote(g.body.get("role", '""')) for g in grants(resources, service, bucket)}
+        return "ro" if roles and roles <= {READ_ROLE} else "rw"
+
+    add_bucket_links(graph, envs, BUCKET, set(buckets), access)
 
 
 # ---- rendering (concept -> Terraform text) --------------------------------
@@ -465,3 +479,55 @@ def patch_unlink_cache(doc, service: str, cache: str):
 
 def remove_cache(doc, name: str):
     return doc.remove_block(("resource", CACHE, name))
+
+
+# ---- buckets ------------------------------------------------------------------
+
+READ_ROLE = "roles/storage.objectViewer"
+BUCKET_ROLE = {"ro": READ_ROLE, "rw": "roles/storage.objectUser"}
+
+
+def bucket_file(name: str) -> str:
+    return f"{name}_bucket.tf"
+
+
+def render_bucket(name: str, region: str) -> str:
+    return f'''\
+# Private bucket (files, uploads): apps get its name as {bucket_env(name)} and an IAM grant.
+resource "{BUCKET}" "{name}" {{
+  name                        = "${{var.project}}-{name}"
+  location                    = "{region}"
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+}}
+'''
+
+
+def grants(resources: list[Resource], service: str, bucket: str) -> list[Resource]:
+    """The IAM grants giving this app access to this bucket."""
+    return [r for r in resources if r.type == IAM_MEMBER
+            and f"{BUCKET}.{bucket}." in str(r.body.get("bucket", ""))
+            and f"{SERVICE}.{service}." in str(r.body.get("member", ""))]
+
+
+def render_grant(resources: list[Resource], service: str, bucket: str, access: str) -> str | None:
+    return f'''\
+resource "{IAM_MEMBER}" "{service}_{bucket}" {{
+  bucket = {BUCKET}.{bucket}.name
+  role   = "{BUCKET_ROLE[access]}"
+  member = "serviceAccount:${{{SERVICE}.{service}.template[0].service_account}}"
+}}
+'''
+
+
+def patch_link_bucket(doc, service: str, bucket: str):
+    return doc.append_child_block(_containers(service), render_env(bucket_env(bucket), f"{BUCKET}.{bucket}.name"))
+
+
+def patch_unlink_bucket(doc, service: str, bucket: str):
+    ref = f"{BUCKET}.{bucket}."
+    return doc.remove_child_blocks(_containers(service), "env", lambda t: ref in t)
+
+
+def remove_bucket(doc, name: str):
+    return doc.remove_block(("resource", BUCKET, name))

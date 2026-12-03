@@ -23,6 +23,10 @@ resource "google_cloud_run_v2_service" "orders" {
         name  = "BILLING_URL" # calls billing
         value = google_cloud_run_v2_service.billing.uri
       }
+      env {
+        name  = "ASSETS_BUCKET"
+        value = google_storage_bucket.assets.name
+      }
     }
   }
 }
@@ -61,7 +65,13 @@ resource "google_cloud_run_v2_service" "billing" {
   }
 }
 
-resource "google_storage_bucket" "assets" {   # not a level 1 concept yet: ignored
+resource "google_storage_bucket" "assets" {   # a private bucket: orders reads it
   name     = "acme-assets"
   location = "EU"
+}
+
+resource "google_storage_bucket_iam_member" "orders_reads_assets" {
+  bucket = google_storage_bucket.assets.name
+  role   = "roles/storage.objectViewer"
+  member = "serviceAccount:${google_cloud_run_v2_service.orders.template[0].service_account}"
 }

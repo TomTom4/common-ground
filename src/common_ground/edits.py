@@ -17,7 +17,7 @@ from common_ground.extract import ExtractError, extract
 from common_ground import providers
 from common_ground import skeletons
 from common_ground.hcl_patch import HclDocument, PatchError
-from common_ground.providers.common import secret_env, secret_label, url_env
+from common_ground.providers.common import bucket_env, secret_env, secret_label, url_env
 from common_ground.terraform import has_provider, read_dir
 
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,48}$")
@@ -136,14 +136,35 @@ class UnlinkCache:
     cache: str
 
 
+@dataclass(frozen=True)
+class AddBucket:
+    name: str
+
+
+@dataclass(frozen=True)
+class LinkBucket:
+    """The service gets <BUCKET>_BUCKET and an IAM grant: ro (read) or rw. Linking again changes the access."""
+
+    service: str
+    bucket: str
+    access: str = "rw"
+
+
+@dataclass(frozen=True)
+class UnlinkBucket:
+    service: str
+    bucket: str
+
+
 Edit = (AddDatabase | AddService | Link | Unlink | SetStack | Remove
-        | AddStaticSite | Call | Uncall | UseThirdParty | DropThirdParty | AddCache | LinkCache | UnlinkCache)
+        | AddStaticSite | Call | Uncall | UseThirdParty | DropThirdParty | AddCache | LinkCache | UnlinkCache
+        | AddBucket | LinkBucket | UnlinkBucket)
 
 # Changing these would mean rewriting app code or migrating data: not an infra edit.
 _IMMUTABLE = {Kind.SERVICE: {"framework"}, Kind.DATABASE: {"engine"},
-              Kind.STATIC_SITE: {"framework"}, Kind.THIRD_PARTY: set(), Kind.CACHE: {"engine"}}
+              Kind.STATIC_SITE: {"framework"}, Kind.THIRD_PARTY: set(), Kind.CACHE: {"engine"}, Kind.BUCKET: set()}
 _SETTABLE = {Kind.SERVICE: {"exposure", "min_instances", "max_instances", "image"}, Kind.DATABASE: {"size"},
-             Kind.STATIC_SITE: set(), Kind.THIRD_PARTY: set(), Kind.CACHE: {"size"}}
+             Kind.STATIC_SITE: set(), Kind.THIRD_PARTY: set(), Kind.CACHE: {"size"}, Kind.BUCKET: set()}
 
 
 @dataclass
@@ -414,6 +435,9 @@ def _plan_remove(e: Remove, graph: ConceptGraph, repo: Path, config: Config) -> 
         raise EditError("IN_USE", f"{node.id} is used by {', '.join(r.source for r in users)}; remove those links first")
     rel = node.source_refs[0].path
     if node.kind is Kind.SERVICE:
+        for link in graph.relations_from(node.id):
+            if link.target.startswith(f"{Kind.BUCKET}:"):
+                _drop_grants(docs, repo, config, node.name, link.target.split(":", 1)[1])
         docs.set(rel, prov.remove_service(docs.get(rel), node.name))
         if (repo / config.paths.services / node.name).exists():
             notes.append(f"{config.paths.services}/{node.name} kept: delete the code yourself if you don't need it")
@@ -423,6 +447,8 @@ def _plan_remove(e: Remove, graph: ConceptGraph, repo: Path, config: Config) -> 
                 notes.append(f"{use.target}: its vault secret is kept; remove it with the third party if unused")
     elif node.kind is Kind.CACHE:
         docs.set(rel, prov.remove_cache(docs.get(rel), node.name))
+    elif node.kind is Kind.BUCKET:
+        docs.set(rel, prov.remove_bucket(docs.get(rel), node.name))
     elif node.kind is Kind.STATIC_SITE:
         docs.set(rel, prov.remove_site(docs.get(rel), node.name))
         if (repo / config.paths.sites / node.name).exists():
@@ -573,6 +599,67 @@ def _plan_unlink_cache(e: UnlinkCache, graph: ConceptGraph, repo: Path, config: 
     return _Plan({rel: doc.text}, expected)
 
 
+# ---- buckets ----------------------------------------------------------------------
+
+def _plan_add_bucket(e: AddBucket, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
+    _check_name(e.name)
+    _check_new(graph, f"{Kind.BUCKET}:{e.name}")
+    _check_new(graph, f"{Kind.STATIC_SITE}:{e.name}")  # a static site is a bucket too: same resource name
+    prov = _prov(config)
+    rel = f"{config.paths.infra}/{prov.bucket_file(e.name)}"
+    _check_free(repo, rel)
+
+    writes: dict[str, str | None] = {}
+    _bootstrap(repo, config, writes)
+    writes[rel] = prov.render_bucket(e.name, config.region)
+
+    expected = graph.copy()
+    expected.add(Node.create(Kind.BUCKET, e.name, {}, [SourceRef(rel, f"{prov.BUCKET}.{e.name}")]))
+    return _Plan(writes, expected)
+
+
+def _drop_grants(docs: _Docs, repo: Path, config: Config, service: str, bucket: str) -> None:
+    for g in _prov(config).grants(read_dir(repo / config.paths.infra, repo), service, bucket):
+        docs.set(g.path, docs.get(g.path).remove_block(("resource", g.type, g.label)))
+
+
+def _plan_link_bucket(e: LinkBucket, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
+    _check_choice("access", e.access, ACCESS)
+    svc = _existing(graph, f"{Kind.SERVICE}:{e.service}")
+    bucket = _existing(graph, f"{Kind.BUCKET}:{e.bucket}")
+    prov = _prov(config)
+    grant = prov.render_grant(read_dir(repo / config.paths.infra, repo), svc.name, bucket.name, e.access)
+    if grant is None:
+        raise EditError("UNSUPPORTED_LAYOUT", f"{svc.id} has no task role to grant bucket access to; add task_role_arn")
+    docs = _Docs(repo)
+    _drop_grants(docs, repo, config, svc.name, bucket.name)
+    rel = svc.source_refs[0].path
+    doc = docs.get(rel)
+    if not _relation(graph, RelationKind.LINK, svc.id, bucket.id):
+        doc = prov.patch_link_bucket(doc, svc.name, bucket.name)
+    docs.set(rel, doc.append_block(grant))
+
+    expected = graph.copy()
+    expected.unlink(svc.id, bucket.id)
+    expected.link(Relation(RelationKind.LINK, svc.id, bucket.id, {"access": e.access, "env": [bucket_env(bucket.name)]}))
+    return _Plan(docs.writes(), expected)
+
+
+def _plan_unlink_bucket(e: UnlinkBucket, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
+    svc = _existing(graph, f"{Kind.SERVICE}:{e.service}")
+    bucket = _existing(graph, f"{Kind.BUCKET}:{e.bucket}")
+    if not _relation(graph, RelationKind.LINK, svc.id, bucket.id):
+        raise EditError("NOT_LINKED", f"{svc.id} does not use {bucket.id}")
+    docs = _Docs(repo)
+    _drop_grants(docs, repo, config, svc.name, bucket.name)
+    rel = svc.source_refs[0].path
+    docs.set(rel, _prov(config).patch_unlink_bucket(docs.get(rel), svc.name, bucket.name))
+
+    expected = graph.copy()
+    expected.unlink(svc.id, bucket.id)
+    return _Plan(docs.writes(), expected)
+
+
 _PLANNERS = {
     SetStack: _plan_set_stack,
     Remove: _plan_remove,
@@ -588,6 +675,9 @@ _PLANNERS = {
     AddCache: _plan_add_cache,
     LinkCache: _plan_link_cache,
     UnlinkCache: _plan_unlink_cache,
+    AddBucket: _plan_add_bucket,
+    LinkBucket: _plan_link_bucket,
+    UnlinkBucket: _plan_unlink_bucket,
 }
 
 

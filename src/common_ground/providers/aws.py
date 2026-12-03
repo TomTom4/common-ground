@@ -14,7 +14,8 @@ from typing import Any
 
 from common_ground.concepts import ConceptGraph, Kind, Node, Relation, RelationKind, SourceRef
 from common_ground.config import Config
-from common_ground.providers.common import (EnvVar, add_app_relations, add_cache_links, config_keys, secret_env,
+from common_ground.providers.common import (EnvVar, add_app_relations, add_bucket_links, add_cache_links, bucket_env,
+                                            config_keys, secret_env,
                                             secret_label, site_config_local, url_env)
 from common_ground.stack import detect_framework, detect_site_framework, detect_ui
 from common_ground.terraform import Resource, block, unquote
@@ -29,6 +30,8 @@ WEBSITE = "aws_s3_bucket_website_configuration"
 OBJECT = "aws_s3_object"
 SECRET = "aws_secretsmanager_secret"
 CACHE = "aws_elasticache_cluster"
+ROLE = "aws_iam_role"
+ROLE_POLICY = "aws_iam_role_policy"
 TF_PROVIDER = "aws"
 
 
@@ -122,6 +125,7 @@ def to_graph(resources: list[Resource], locals_: dict[str, tuple[Any, str]], rep
                               {"engine": "redis", "size": _size(unquote(r.body.get("node_type", '""')))},
                               [SourceRef(r.path, r.address)]))
     add_cache_links(graph, envs, CACHE, set(caches))
+    _add_buckets(graph, resources, envs, set(configs) | {n.name for n in graph.nodes_at(1) if n.kind is Kind.STATIC_SITE})
     add_app_relations(graph, envs, configs, SERVICE, secrets)
     return graph
 
@@ -243,6 +247,7 @@ resource "{TASK}" "{name}" {{
   network_mode             = "awsvpc"
   cpu                      = 256
   memory                   = 512
+  task_role_arn            = {ROLE}.{name}_task.arn
 
 {todo}  container_definitions = jsonencode([{{
     name        = "{name}"
@@ -250,6 +255,15 @@ resource "{TASK}" "{name}" {{
     environment = [for k, v in local.{env_local(name)} : {{ name = k, value = v }}]
     secrets     = [for k, v in local.{secrets_local(name)} : {{ name = k, valueFrom = v }}]
   }}])
+}}
+
+# What the app itself may do in AWS (read a bucket, ...): grants attach to this role.
+resource "{ROLE}" "{name}_task" {{
+  name = "{name}-task"
+  assume_role_policy = jsonencode({{
+    Version   = "2012-10-17"
+    Statement = [{{ Effect = "Allow", Action = "sts:AssumeRole", Principal = {{ Service = "ecs-tasks.amazonaws.com" }} }}]
+  }})
 }}
 
 resource "{SCALING}" "{name}" {{
@@ -351,9 +365,9 @@ def _remove_locals(doc, names: list[str]):
 
 
 def remove_service(doc, name: str):
-    for rtype in (SERVICE, TASK, SCALING):
-        if doc.has_block(("resource", rtype, name)):
-            doc = doc.remove_block(("resource", rtype, name))
+    for rtype, label in ((SERVICE, name), (TASK, name), (SCALING, name), (ROLE, f"{name}_task")):
+        if doc.has_block(("resource", rtype, label)):
+            doc = doc.remove_block(("resource", rtype, label))
     return _remove_locals(doc, [env_local(name), secrets_local(name)])
 
 
@@ -513,3 +527,95 @@ def patch_unlink_cache(doc, service: str, cache: str):
 
 def remove_cache(doc, name: str):
     return doc.remove_block(("resource", CACHE, name))
+
+
+# ---- buckets ------------------------------------------------------------------
+
+READ_ACTIONS = ["s3:GetObject", "s3:ListBucket"]
+BUCKET_ACTIONS = {"ro": READ_ACTIONS, "rw": READ_ACTIONS + ["s3:PutObject", "s3:DeleteObject"]}
+
+
+def _add_buckets(graph: ConceptGraph, resources: list[Resource], envs: dict[str, list[EnvVar]], sites: set[str]) -> None:
+    buckets = {r.label: r for r in resources if r.type == BUCKET and r.label not in sites}
+    for label, r in buckets.items():
+        graph.add(Node.create(Kind.BUCKET, label, {}, [SourceRef(r.path, r.address)]))
+
+    def access(service: str, bucket: str) -> str:
+        found = grants(resources, service, bucket)
+        return "ro" if found and all("s3:PutObject" not in json.dumps(g.body) for g in found) else "rw"
+
+    add_bucket_links(graph, envs, BUCKET, set(buckets), access)
+
+
+def bucket_file(name: str) -> str:
+    return f"{name}_bucket.tf"
+
+
+def render_bucket(name: str, region: str) -> str:
+    return f'''\
+# Private bucket (files, uploads): apps get its name as {bucket_env(name)} and an IAM grant.
+resource "{BUCKET}" "{name}" {{
+  bucket_prefix = "{name}-"
+}}
+
+resource "{PUBLIC_ACCESS}" "{name}" {{
+  bucket                  = {BUCKET}.{name}.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}}
+'''
+
+
+def _task_role(resources: list[Resource], service: str) -> str | None:
+    task = next((r for r in resources if (r.type, r.label) == (TASK, service)), None)
+    m = re.search(rf"{ROLE}\.([\w-]+)\.arn", str(task.body.get("task_role_arn", ""))) if task else None
+    return m.group(1) if m else None
+
+
+def grants(resources: list[Resource], service: str, bucket: str) -> list[Resource]:
+    """The role policies giving this app's task role access to this bucket."""
+    role = _task_role(resources, service)
+    if role is None:
+        return []
+    return [r for r in resources if r.type == ROLE_POLICY
+            and f"{ROLE}.{role}." in str(r.body.get("role", ""))
+            and f"{BUCKET}.{bucket}." in json.dumps(r.body.get("policy", ""))]
+
+
+def render_grant(resources: list[Resource], service: str, bucket: str, access: str) -> str | None:
+    role = _task_role(resources, service)
+    if role is None:
+        return None  # no task role to attach the grant to
+    actions = ", ".join(f'"{a}"' for a in BUCKET_ACTIONS[access])
+    return f'''\
+resource "{ROLE_POLICY}" "{service}_{bucket}" {{
+  name = "{service}-{bucket}"
+  role = {ROLE}.{role}.id
+  policy = jsonencode({{
+    Version = "2012-10-17"
+    Statement = [{{
+      Effect   = "Allow"
+      Action   = [{actions}]
+      Resource = [{BUCKET}.{bucket}.arn, "${{{BUCKET}.{bucket}.arn}}/*"]
+    }}]
+  }})
+}}
+'''
+
+
+def patch_link_bucket(doc, service: str, bucket: str):
+    return doc.set_object_key(("locals",), env_local(service), bucket_env(bucket), f"{BUCKET}.{bucket}.bucket")
+
+
+def patch_unlink_bucket(doc, service: str, bucket: str):
+    ref = f"{BUCKET}.{bucket}."
+    return doc.remove_object_keys(("locals",), env_local(service), lambda k, v: ref in v)
+
+
+def remove_bucket(doc, name: str):
+    for rtype in (BUCKET, PUBLIC_ACCESS):
+        if doc.has_block(("resource", rtype, name)):
+            doc = doc.remove_block(("resource", rtype, name))
+    return doc

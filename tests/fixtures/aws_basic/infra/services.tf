@@ -17,6 +17,7 @@ resource "aws_ecs_task_definition" "orders" {
   network_mode             = "awsvpc"
   cpu                      = 256
   memory                   = 512
+  task_role_arn            = aws_iam_role.app.arn
   container_definitions = jsonencode([{
     name        = "orders"
     image       = "acme/orders:latest"
@@ -37,6 +38,7 @@ locals {
     DB_CONNECTION = aws_db_instance.main.endpoint
     BILLING_URL   = "http://${aws_ecs_service.billing.name}.internal:8080" # calls billing
     SESSIONS_URL  = "redis://${aws_elasticache_cluster.sessions.cache_nodes[0].address}:6379"
+    ASSETS_BUCKET = aws_s3_bucket.assets.bucket
   }
 }
 
@@ -71,6 +73,27 @@ resource "aws_appautoscaling_target" "billing" {
   max_capacity       = 100
 }
 
-resource "aws_s3_bucket" "assets" {   # not a level 1 concept yet: ignored
+resource "aws_s3_bucket" "assets" {   # a private bucket: orders reads it
   bucket = "acme-assets"
+}
+
+resource "aws_iam_role" "app" {
+  name = "app"
+  assume_role_policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Action = "sts:AssumeRole", Principal = { Service = "ecs-tasks.amazonaws.com" } }]
+  })
+}
+
+resource "aws_iam_role_policy" "assets_read" {
+  name = "assets-read"
+  role = aws_iam_role.app.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["s3:GetObject", "s3:ListBucket"]
+      Resource = [aws_s3_bucket.assets.arn, "${aws_s3_bucket.assets.arn}/*"]
+    }]
+  })
 }

@@ -36,6 +36,9 @@ EDIT_OPS = {
     "add_cache": edits.AddCache,
     "link_cache": edits.LinkCache,
     "unlink_cache": edits.UnlinkCache,
+    "add_bucket": edits.AddBucket,
+    "link_bucket": edits.LinkBucket,
+    "unlink_bucket": edits.UnlinkBucket,
 }
 
 

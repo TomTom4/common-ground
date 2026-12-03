@@ -19,6 +19,7 @@ class Kind(StrEnum):
     STATIC_SITE = "static_site"  # client-side app: static files in a bucket
     THIRD_PARTY = "third_party"  # outside service we call but don't run (Stripe, ...)
     CACHE = "cache"  # in-memory key-value store (Redis)
+    BUCKET = "bucket"  # private object storage: files, uploads
 
 
 _LEVEL: dict[Kind, int] = {
@@ -27,6 +28,7 @@ _LEVEL: dict[Kind, int] = {
     Kind.STATIC_SITE: 1,
     Kind.THIRD_PARTY: 1,
     Kind.CACHE: 1,
+    Kind.BUCKET: 1,
 }
 
 

@@ -142,3 +142,26 @@ def add_cache_links(graph: ConceptGraph, envs_by_service: dict[str, list[EnvVar]
                     found[cache].add(e.name)
         for cache, names in sorted(found.items()):
             graph.link(Relation(RelationKind.LINK, f"service:{service}", f"cache:{cache}", {"env": sorted(names)}))
+
+
+def bucket_env(bucket: str) -> str:
+    return f"{env_prefix(bucket)}_BUCKET"
+
+
+def env_refs(envs: list[EnvVar], rtype: str, labels: set[str]) -> dict[str, list[str]]:
+    """Which of `labels` (resources of `rtype`) each env var points at: label -> env names."""
+    found: dict[str, set[str]] = defaultdict(set)
+    for e in envs:
+        for label in _refs(e.value, rtype):
+            if label in labels:
+                found[label].add(e.name)
+    return {label: sorted(names) for label, names in sorted(found.items())}
+
+
+def add_bucket_links(graph: ConceptGraph, envs_by_service: dict[str, list[EnvVar]], bucket_type: str,
+                     buckets: set[str], access) -> None:
+    """An env var naming a bucket links the app to it. `access(service, bucket)` reads its IAM grant."""
+    for service, envs in envs_by_service.items():
+        for bucket, names in env_refs(envs, bucket_type, buckets).items():
+            graph.link(Relation(RelationKind.LINK, f"service:{service}", f"bucket:{bucket}",
+                                {"access": access(service, bucket), "env": names}))
