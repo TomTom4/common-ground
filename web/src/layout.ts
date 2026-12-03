@@ -26,6 +26,7 @@ export type LaidOut = { nodes: Node<ConceptData | ZoneData>[]; edges: Edge<Route
 export function zoneOf(c: ConceptNode, _graph?: Graph): number {
   if (c.kind === "static_site") return 0;
   if (c.kind === "service") return c.props.exposure === "public" ? 0 : 1;
+  if (c.kind === "worker") return 1; // no URL: never in users reach
   return c.kind === "third_party" ? 3 : 2;
 }
 
@@ -36,7 +37,7 @@ const partitionOf = (c: ConceptNode, graph: Graph) => Math.min(zoneOf(c, graph),
 const SPACER = { id: "spacer", width: CARD.width, height: ZONE_PAD.top + ZONE_PAD.bottom };
 
 // Sites first, so they sit on top of the public services in the users column.
-const ORDER: Record<ConceptNode["kind"], number> = { static_site: 0, service: 1, database: 2, cache: 3, bucket: 4, queue: 5, third_party: 6 };
+const ORDER: Record<ConceptNode["kind"], number> = { static_site: 0, service: 1, worker: 1, database: 2, cache: 3, bucket: 4, queue: 5, third_party: 6 };
 
 const prefix = (id: string) => id.split(":")[1].toUpperCase().replaceAll("-", "_");
 

@@ -70,7 +70,8 @@ export default function App() {
   const kindOf = (id: string | null) => nodeOf(id)?.kind;
   // service -> database: a DB link; service or static site -> another service: a call
   const connectionKind = (c: Connection | { source: string | null; target: string | null }) => {
-    const [s, t] = [kindOf(c.source), kindOf(c.target)];
+    const [k, t] = [kindOf(c.source), kindOf(c.target)];
+    const s = k === "worker" ? "service" : k; // a worker connects like a service, but has no URL to be called
     if (s === "service" && t === "database") return "link";
     if (s === "service" && t === "cache") return "cache";
     if (s === "service" && t === "bucket") return "bucket";
@@ -84,7 +85,9 @@ export default function App() {
     if (kind === "link") canvasEdit.run({ op: "link", service: nodeOf(c.source)!.name, database: nodeOf(c.target)!.name, access: "rw" });
     if (kind === "call") canvasEdit.run({ op: "call", source: c.source, target: c.target });
     if (kind === "cache") canvasEdit.run({ op: "link_cache", service: nodeOf(c.source)!.name, cache: nodeOf(c.target)!.name });
-    if (kind === "queue") canvasEdit.run({ op: "link_queue", service: nodeOf(c.source)!.name, queue: nodeOf(c.target)!.name, mode: "send" });
+    // a worker usually consumes its queue; a service usually feeds it
+    const mode = kindOf(c.source) === "worker" ? "receive" : "send";
+    if (kind === "queue") canvasEdit.run({ op: "link_queue", service: nodeOf(c.source)!.name, queue: nodeOf(c.target)!.name, mode });
     if (kind === "bucket") canvasEdit.run({ op: "link_bucket", service: nodeOf(c.source)!.name, bucket: nodeOf(c.target)!.name, access: "rw" });
   };
   const closeAdd = useCallback(() => setAdding(false), []);
@@ -187,6 +190,7 @@ export default function App() {
         <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-cache" />cache</span>
         <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-bucket" />bucket</span>
         <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-queue" />queue</span>
+        <span className="flex items-center gap-1.5"><span className="size-2 rounded-full border border-dashed border-service" />worker</span>
         <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-site" />static site</span>
         <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-ext" />third party</span>
         <span className="ml-auto">Click to edit · drag from an app to what it calls or uses to connect</span>

@@ -126,6 +126,23 @@ test.describe("from an empty repo", () => {
     expect(tf).toContain("roles/pubsub.publisher");
   });
 
+  test("add a worker, then drag it to the queue: it receives, with no URL", async ({ page }) => {
+    await page.goto(EDIT_EMPTY_URL);
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "New concept" });
+    await dialog.getByText("Worker", { exact: true }).click();
+    await dialog.getByLabel("Name").fill("mailer");
+    await dialog.getByRole("button", { name: "Create" }).click();
+    await expect(card(page, "mailer")).toContainText("Cloud Run worker pool");
+    await expect(card(page, "mailer").locator(".react-flow__handle.target")).toHaveCount(0);
+
+    await dragLink(page, "mailer", "jobs");
+    await expect(page.locator(".edge-label").filter({ hasText: "JOBS_SUBSCRIPTION · receive" })).toHaveCount(1);
+    const tf = terraform(EDIT_EMPTY_REPO);
+    expect(tf).toContain('resource "google_cloud_run_v2_worker_pool" "mailer"');
+    expect(tf).toContain("roles/pubsub.subscriber");
+  });
+
   test("add a bucket, then drag from a service to it: bucket name and IAM grant", async ({ page }) => {
     await page.goto(EDIT_EMPTY_URL);
     await page.getByRole("button", { name: "Add", exact: true }).click();

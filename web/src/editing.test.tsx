@@ -550,3 +550,52 @@ test("a service lists its queues: switch to receive, unlink, link another", asyn
     { op: "link_queue", service: "orders", queue: "mails", mode: "receive" },
   ]);
 });
+
+// --- worker ---------------------------------------------------------------------
+
+const WORKERS = {
+  level: 1,
+  nodes: [
+    { id: "worker:mailer", kind: "worker", name: "mailer", props: { instances: 2, image: "x/m:1" }, source_refs: [{ path: "infra/mailer.tf", address: "google_cloud_run_v2_worker_pool.mailer" }] },
+    { id: "queue:jobs", kind: "queue", name: "jobs", props: {}, source_refs: [] },
+    { id: "service:api", kind: "service", name: "api", props: { framework: "fastapi", exposure: "internal", min_instances: 0, max_instances: 3, image: "x/a:1" }, source_refs: [] },
+  ],
+  relations: [{ kind: "link", source: "worker:mailer", target: "queue:jobs", props: { mode: "receive", env: ["JOBS_SUBSCRIPTION"] } }],
+};
+
+test("add a worker with its instances", async () => {
+  render(<App />);
+  const { u, dialog } = await openAddDialog();
+  await u.click(within(dialog).getByRole("radio", { name: "Worker" }));
+  await u.type(within(dialog).getByLabelText("Name"), "mailer");
+  await u.clear(within(dialog).getByLabelText("Instances"));
+  await u.type(within(dialog).getByLabelText("Instances"), "2");
+  await u.click(within(dialog).getByRole("button", { name: "Create" }));
+  expect(edits).toEqual([{ op: "add_worker", name: "mailer", instances: 2 }]);
+});
+
+test("a worker card: instances and product; it sits with the apps", async () => {
+  graph = WORKERS;
+  render(<App />);
+  expect(await screen.findByText("Worker · 2 instances")).toBeInTheDocument();
+  expect(screen.getByText("Cloud Run worker pool")).toBeInTheDocument();
+});
+
+test("a worker panel: instances editable, its queues, calls to services only", async () => {
+  graph = WORKERS;
+  render(<App />);
+  const u = user();
+  await u.click(await screen.findByText("mailer"));
+  const panel = screen.getByRole("complementary", { name: "Edit mailer" });
+  expect(within(within(panel).getByRole("list", { name: "Queues" })).getByText("jobs")).toBeInTheDocument();
+  expect(within(panel).queryByLabelText("Exposure")).not.toBeInTheDocument();
+  await u.clear(within(panel).getByLabelText("Instances"));
+  await u.type(within(panel).getByLabelText("Instances"), "3");
+  await u.click(within(panel).getByRole("button", { name: "Save" }));
+  await u.selectOptions(within(panel).getByLabelText("Call an app"), "api");
+  await u.click(within(panel).getByRole("button", { name: "Call" }));
+  expect(edits).toEqual([
+    { op: "set_stack", node_id: "worker:mailer", props: { instances: 3 } },
+    { op: "call", source: "worker:mailer", target: "service:api" },
+  ]);
+});

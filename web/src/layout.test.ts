@@ -77,6 +77,10 @@ describe("edge labels name the env vars", () => {
     ["third_party:stripe", "🔒 STRIPE_API_KEY"],
     ["third_party:sendgrid", "SENDGRID_URL"],
   ])("%s", (target, text) => expect(edgeLabel(to(target))).toBe(text));
+  test("a worker sits with the apps", () => {
+    expect(zoneOf(node("worker", "mailer"))).toBe(1);
+  });
+
   test("a queue link names its env var and whether the app sends or receives", () => {
     expect(edgeLabel(rel("link", "service:api", "queue:jobs", { mode: "send", env: ["JOBS_TOPIC"] }))).toBe("JOBS_TOPIC · send");
     expect(zoneOf(node("queue", "jobs"))).toBe(2); // data

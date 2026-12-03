@@ -36,12 +36,15 @@ export function subtitle(c: ConceptNode): string {
       return "Bucket · private";
     case "queue":
       return "Queue";
+    case "worker":
+      return `Worker · ${c.props.instances} instance${c.props.instances === 1 ? "" : "s"}`;
   }
 }
 
 // The real product behind a card, from the Terraform resource it is read from.
 const PRODUCTS: Record<string, string> = {
   google_cloud_run_v2_service: "Cloud Run",
+  google_cloud_run_v2_worker_pool: "Cloud Run worker pool",
   google_sql_database_instance: "Cloud SQL",
   google_redis_instance: "Memorystore",
   google_storage_bucket: "Cloud Storage",
@@ -71,14 +74,15 @@ const KIND_STYLE: Record<ConceptNode["kind"], { card: string; dot: string }> = {
   cache: { card: "rounded-md border-cache/60", dot: "bg-cache" },
   bucket: { card: "rounded-md border-bucket/60", dot: "bg-bucket" },
   queue: { card: "rounded-md border-queue/60", dot: "bg-queue" },
+  worker: { card: "rounded-[var(--radius)] border-dashed border-service/60", dot: "bg-service" },
 };
 
 export const dotClass = (kind: ConceptNode["kind"]) => KIND_STYLE[kind].dot;
 
 // Links go left to right: out of a card's right side, into the next card's left side.
 const handle = "!size-2.5 !border-2 !border-card";
-const canCall = (k: ConceptNode["kind"]) => k === "service" || k === "static_site";
-const canBeTarget = (k: ConceptNode["kind"]) => k !== "static_site";
+const canCall = (k: ConceptNode["kind"]) => k === "service" || k === "worker" || k === "static_site";
+const canBeTarget = (k: ConceptNode["kind"]) => k !== "static_site" && k !== "worker"; // a worker has no URL
 
 export function ConceptCard({ data }: NodeProps<Node<ConceptData>>) {
   const c = data.concept;

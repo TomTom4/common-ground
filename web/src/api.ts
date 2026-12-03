@@ -1,6 +1,6 @@
 export type ConceptNode = {
   id: string;
-  kind: "service" | "database" | "static_site" | "third_party" | "cache" | "bucket" | "queue";
+  kind: "service" | "database" | "static_site" | "third_party" | "cache" | "bucket" | "queue" | "worker";
   name: string;
   props: Record<string, unknown>;
   source_refs: { path: string; address: string }[];
@@ -47,6 +47,7 @@ export type Edit =
   | { op: "link_bucket"; service: string; bucket: string; access: string }
   | { op: "unlink_bucket"; service: string; bucket: string }
   | { op: "add_queue"; name: string }
+  | { op: "add_worker"; name: string; instances: number; image?: string }
   | { op: "link_queue"; service: string; queue: string; mode: string }
   | { op: "unlink_queue"; service: string; queue: string };
 export type EditResult = { created: string[]; changed: string[]; deleted: string[]; notes: string[] };
