@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { ConceptNode, ConceptRelation, Graph } from "@/api";
-import { CARD, edgeLabel, layoutGraph, zoneOf } from "@/layout";
+import { CARD, ZONE_LABELS, edgeLabel, layoutGraph, zoneOf } from "@/layout";
 
 const node = (kind: ConceptNode["kind"], name: string, props: Record<string, unknown> = {}): ConceptNode => ({
   id: `${kind}:${name}`, kind, name, props, source_refs: [],
@@ -37,35 +37,26 @@ const GRAPH: Graph = {
 };
 
 describe("zones", () => {
-  test("users reach: static sites and public services; apps: internal services", () => {
-    const zone = (id: string) => zoneOf(GRAPH.nodes.find((n) => n.id === id)!, GRAPH);
-    expect(zone("static_site:web")).toBe(0);
-    expect(zone("service:orders")).toBe(0); // public
-    expect(zone("service:api")).toBe(1); // internal
-    expect(zone("service:billing")).toBe(1); // serves UI, but internal: nobody reaches it
-    expect(zone("database:main")).toBe(2);
-    expect(zoneOf(node("cache", "sessions"))).toBe(2); // data
-    expect(zone("third_party:stripe")).toBe(3);
+  test("users reach: static sites and public services; apps: internal services and workers", () => {
+    const zone = (id: string) => zoneOf(GRAPH.nodes.find((n) => n.id === id)!);
+    expect(zone("static_site:web")).toBe("users");
+    expect(zone("service:orders")).toBe("users"); // public
+    expect(zone("service:api")).toBe("apps"); // internal
+    expect(zone("service:billing")).toBe("apps"); // serves UI, but internal: nobody reaches it
+    expect(zoneOf(node("worker", "mailer"))).toBe("apps");
+  });
+
+  test("data on the right; files & messages on top; third parties at the bottom", () => {
+    expect(zoneOf(node("database", "main"))).toBe("data");
+    expect(zoneOf(node("cache", "sessions"))).toBe("data");
+    expect(zoneOf(node("bucket", "uploads"))).toBe("files");
+    expect(zoneOf(node("queue", "jobs"))).toBe("files");
+    expect(zoneOf(node("third_party", "stripe"))).toBe("outside");
   });
 
   test("exposure alone decides: public is in users reach even behind a web app", () => {
-    const g: Graph = {
-      level: 1,
-      nodes: [
-        node("static_site", "web"),
-        node("service", "orders", { exposure: "public", ui: "none" }),
-        node("service", "shop", { exposure: "public", ui: "ssr" }),
-        node("service", "catalog", { exposure: "public", ui: "none" }),
-      ],
-      relations: [
-        rel("call", "static_site:web", "service:orders", { env: ["ORDERS_URL"] }),
-        rel("call", "service:shop", "service:catalog", { env: ["CATALOG_URL"] }),
-      ],
-    };
-    const zone = (id: string) => zoneOf(g.nodes.find((n) => n.id === id)!, g);
-    expect(zone("service:orders")).toBe(0);
-    expect(zone("service:shop")).toBe(0);
-    expect(zone("service:catalog")).toBe(0);
+    expect(zoneOf(node("service", "orders", { exposure: "public", ui: "none" }))).toBe("users");
+    expect(zoneOf(node("service", "shop", { exposure: "public", ui: "ssr" }))).toBe("users");
   });
 });
 
@@ -77,18 +68,12 @@ describe("edge labels name the env vars", () => {
     ["third_party:stripe", "🔒 STRIPE_API_KEY"],
     ["third_party:sendgrid", "SENDGRID_URL"],
   ])("%s", (target, text) => expect(edgeLabel(to(target))).toBe(text));
-  test("a worker sits with the apps", () => {
-    expect(zoneOf(node("worker", "mailer"))).toBe(1);
-  });
-
   test("a queue link names its env var and whether the app sends or receives", () => {
     expect(edgeLabel(rel("link", "service:api", "queue:jobs", { mode: "send", env: ["JOBS_TOPIC"] }))).toBe("JOBS_TOPIC · send");
-    expect(zoneOf(node("queue", "jobs"))).toBe(2); // data
   });
 
   test("a bucket link names its env var and access", () => {
     expect(edgeLabel(rel("link", "service:orders", "bucket:uploads", { access: "ro", env: ["UPLOADS_BUCKET"] }))).toBe("UPLOADS_BUCKET · ro");
-    expect(zoneOf(node("bucket", "uploads"))).toBe(2); // data
   });
 
   test("a cache link names its env var", () => {
@@ -96,152 +81,219 @@ describe("edge labels name the env vars", () => {
   });
 });
 
-test("a concept with no link still lands in its zone", async () => {
-  const lonely: Graph = {
-    level: 1,
-    nodes: [node("static_site", "web"), node("service", "api", { exposure: "internal" }), node("database", "analytics")],
-    relations: [rel("call", "static_site:web", "service:api", { env: ["API_URL"] })],
-  };
-  const laid = await layoutGraph(lonely);
-  const x = (id: string) => laid.nodes.find((n) => n.id === id)!.position.x;
-  expect(x("service:api") + CARD.width).toBeLessThan(x("database:analytics"));
+
+// A bigger app: 2 sites, 2 public APIs, 3 internal apps, 4 data, 4 files & messages, 3 third parties.
+const BIG: Graph = {
+  level: 1,
+  nodes: [
+    node("static_site", "web"), node("static_site", "admin"),
+    node("service", "orders", { exposure: "public" }), node("service", "users", { exposure: "public" }),
+    node("service", "billing", { exposure: "internal" }), node("service", "search", { exposure: "internal" }),
+    node("worker", "mailer"),
+    node("database", "main"), node("database", "analytics"), node("database", "events"), node("cache", "sessions"),
+    node("bucket", "assets"), node("bucket", "uploads"), node("queue", "jobs"), node("queue", "emails"),
+    node("third_party", "stripe"), node("third_party", "sendgrid"), node("third_party", "openai"),
+  ],
+  relations: [
+    rel("call", "static_site:web", "service:orders", { env: ["ORDERS_URL"] }),
+    rel("call", "static_site:web", "service:users", { env: ["USERS_URL"] }),
+    rel("call", "static_site:admin", "service:users", { env: ["USERS_URL"] }),
+    rel("call", "service:orders", "service:billing", { env: ["BILLING_URL"] }),
+    rel("call", "service:orders", "service:search", { env: ["SEARCH_URL"] }),
+    rel("link", "service:orders", "database:main", { access: "rw" }),
+    rel("link", "service:orders", "cache:sessions", { env: ["SESSIONS_URL"] }),
+    rel("link", "service:orders", "bucket:assets", { access: "ro", env: ["ASSETS_BUCKET"] }),
+    rel("link", "service:orders", "queue:jobs", { mode: "send", env: ["JOBS_TOPIC"] }),
+    rel("link", "service:users", "database:main", { access: "rw" }),
+    rel("link", "service:users", "cache:sessions", { env: ["SESSIONS_URL"] }),
+    rel("link", "service:users", "bucket:uploads", { access: "rw", env: ["UPLOADS_BUCKET"] }),
+    rel("link", "service:billing", "database:main", { access: "rw" }),
+    rel("link", "service:billing", "database:events", { access: "rw", env: ["EVENTS_MONGO_URI"] }),
+    rel("link", "service:billing", "queue:jobs", { mode: "receive", env: ["JOBS_SUBSCRIPTION"] }),
+    rel("link", "service:billing", "queue:emails", { mode: "send", env: ["EMAILS_TOPIC"] }),
+    rel("use", "service:billing", "third_party:stripe", { env: ["STRIPE_API_KEY"], secret: true }),
+    rel("link", "service:search", "database:analytics", { access: "ro" }),
+    rel("use", "service:search", "third_party:openai", { env: ["OPENAI_API_KEY"], secret: true }),
+    rel("link", "worker:mailer", "queue:emails", { mode: "receive", env: ["EMAILS_SUBSCRIPTION"] }),
+    rel("use", "worker:mailer", "third_party:sendgrid", { env: ["SENDGRID_API_KEY"], secret: true }),
+  ],
+};
+
+type Laid = Awaited<ReturnType<typeof layoutGraph>>;
+const cardsOf = (laid: Laid) => laid.nodes.filter((n) => n.type === "concept");
+const boxOf = (laid: Laid, id: string) => laid.nodes.find((n) => n.id === id)!.position;
+const panel = (laid: Laid, label: string) => {
+  const z = laid.nodes.find((n) => n.type === "zone" && (n.data as { label: string }).label === label)!;
+  const { width, height } = z.data as { width: number; height: number };
+  return { x: z.position.x, y: z.position.y, width, height };
+};
+const inside = (laid: Laid, id: string, label: string) => {
+  const p = panel(laid, label);
+  const b = boxOf(laid, id);
+  return b.x >= p.x && b.x + CARD.width <= p.x + p.width && b.y >= p.y && b.y + CARD.height <= p.y + p.height;
+};
+const segments = (laid: Laid) =>
+  laid.edges.flatMap((e) => e.data!.points.slice(1).map((b, i) => ({ edge: e.id, a: e.data!.points[i], b })));
+
+/** Every link and label is tidy: orthogonal, around cards, never on top of another link or label. */
+function expectTidy(laid: Laid) {
+  const cards = cardsOf(laid);
+  for (const { edge, a, b } of segments(laid)) {
+    expect(a.x === b.x || a.y === b.y, `${edge} is orthogonal`).toBe(true);
+    for (const c of cards) {
+      const { x, y } = c.position;
+      const crosses = Math.max(a.x, b.x) > x && Math.min(a.x, b.x) < x + CARD.width &&
+        Math.max(a.y, b.y) > y && Math.min(a.y, b.y) < y + CARD.height;
+      expect(crosses, `${edge} crosses ${c.id}`).toBe(false);
+    }
+  }
+  // two links never share a stretch of line (they may cross)
+  const segs = segments(laid);
+  for (const s of segs) for (const t of segs) {
+    if (s.edge >= t.edge) continue;
+    const overlap = (p: number, q: number, r: number, u: number) => Math.min(Math.max(p, q), Math.max(r, u)) - Math.max(Math.min(p, q), Math.min(r, u)) > 1;
+    const shared = (s.a.x === s.b.x && t.a.x === t.b.x && s.a.x === t.a.x && overlap(s.a.y, s.b.y, t.a.y, t.b.y)) ||
+      (s.a.y === s.b.y && t.a.y === t.b.y && s.a.y === t.a.y && overlap(s.a.x, s.b.x, t.a.x, t.b.x));
+    expect(shared, `${s.edge} runs on ${t.edge}`).toBe(false);
+  }
+  const labels = laid.edges.map((e) => ({ id: e.id, l: e.data!.label!, pts: e.data!.points }));
+  for (const { id, l, pts } of labels) {
+    expect(l, `${id} has a label`).toBeDefined();
+    for (const c of cards) {
+      const { x, y } = c.position;
+      expect(l.x < x + CARD.width && l.x + l.width > x && l.y < y + CARD.height && l.y + l.height > y, `label of ${id} on ${c.id}`).toBe(false);
+    }
+    // the label sits on its own link
+    const [cx, cy] = [l.x + l.width / 2, l.y + l.height / 2];
+    const on = pts.slice(1).some((b, i) => {
+      const a = pts[i];
+      return Math.min(a.x, b.x) - 1 <= cx && cx <= Math.max(a.x, b.x) + 1 && Math.min(a.y, b.y) - 1 <= cy && cy <= Math.max(a.y, b.y) + 1;
+    });
+    expect(on, `label of ${id} on its link`).toBe(true);
+  }
+  for (const s of labels) for (const t of labels) {
+    if (s.id >= t.id) continue;
+    const [a, b] = [s.l, t.l];
+    expect(a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y, `labels of ${s.id} and ${t.id}`).toBe(false);
+  }
+}
+
+describe("layout: files & messages on top, users reach → apps → data in the middle, third parties at the bottom", async () => {
+  const laid = await layoutGraph(BIG);
+  const box = (id: string) => boxOf(laid, id);
+  const ids = (kind: string) => BIG.nodes.filter((n) => n.kind === kind).map((n) => n.id);
+  const middle = BIG.nodes.filter((n) => ["users", "apps", "data"].includes(zoneOf(n))).map((n) => n.id);
+
+  test("every concept is placed, at card size", () => {
+    expect(cardsOf(laid)).toHaveLength(BIG.nodes.length);
+    expect(CARD).toEqual({ width: 200, height: 80 }); // name, stack, product
+  });
+
+  test("the panels, in reading order", () => {
+    const zones = laid.nodes.filter((n) => n.type === "zone").map((n) => (n.data as { label: string }).label);
+    expect(zones).toEqual(["Files & messages", "Users reach", "Apps", "Data", "Third parties"]);
+    for (const n of BIG.nodes) expect(inside(laid, n.id, ZONE_LABELS[zoneOf(n)]), n.id).toBe(true);
+  });
+
+  test("the middle row reads left to right: users reach, apps, data", () => {
+    const right = (label: string) => panel(laid, label).x + panel(laid, label).width;
+    expect(right("Users reach")).toBeLessThan(panel(laid, "Apps").x);
+    expect(right("Apps")).toBeLessThan(panel(laid, "Data").x);
+  });
+
+  test("files & messages above the middle row, third parties under it, both full width", () => {
+    const top = Math.min(...middle.map((id) => box(id).y));
+    const bottom = Math.max(...middle.map((id) => box(id).y + CARD.height));
+    for (const id of [...ids("bucket"), ...ids("queue")]) expect(box(id).y + CARD.height, id).toBeLessThan(top);
+    for (const id of ids("third_party")) expect(box(id).y, id).toBeGreaterThan(bottom);
+    const [files, users, data, outside] = ["Files & messages", "Users reach", "Data", "Third parties"].map((l) => panel(laid, l));
+    for (const band of [files, outside]) {
+      expect(band.x).toBe(users.x);
+      expect(band.x + band.width).toBe(data.x + data.width);
+    }
+  });
+
+  test("sites first, then the public APIs they call, in users reach", () => {
+    expect(box("static_site:web").x + CARD.width).toBeLessThan(box("service:orders").x);
+    expect(box("service:orders").x).toBe(box("service:users").x);
+  });
+
+  test("a link to a file or a queue enters it from below; a third party, from above", () => {
+    for (const e of laid.edges) {
+      const pts = e.data!.points;
+      const end = pts[pts.length - 1];
+      const t = box(e.target);
+      const zone = zoneOf(BIG.nodes.find((n) => n.id === e.target)!);
+      if (zone === "files") expect(end.y, e.id).toBe(t.y + CARD.height);
+      else if (zone === "outside") expect(end.y, e.id).toBe(t.y);
+      else expect(end.x, e.id).toBe(t.x); // from the left
+    }
+  });
+
+  test("links and labels are tidy", () => expectTidy(laid));
+
+  test("a link between two cards side by side is a straight line when one of their sides holds only it", () => {
+    for (const id of ["call:static_site:web->service:orders", "call:static_site:admin->service:users", "call:service:orders->service:billing"]) {
+      expect(laid.edges.find((e) => e.id === id)!.data!.points, id).toHaveLength(2);
+    }
+  });
 });
 
-test("a public API calling another one users also hit: a straight drop down the users column", async () => {
+test("no column holds more than 4 cards: a fifth one starts a new column, in the same panel", async () => {
+  const dbs = ["a", "b", "c", "d", "e", "f"].map((n) => node("database", n));
   const g: Graph = {
     level: 1,
-    nodes: [node("service", "gateway", { exposure: "public" }), node("service", "orders", { exposure: "public" })],
-    relations: [rel("call", "service:gateway", "service:orders", { env: ["ORDERS_URL"] })],
+    nodes: [node("service", "api", { exposure: "internal" }), ...dbs],
+    relations: dbs.map((d) => rel("link", "service:api", d.id, { access: "rw" })),
   };
   const laid = await layoutGraph(g);
-  const pts = laid.edges[0].data!.points;
-  expect(pts).toHaveLength(2);
-  expect(pts[0].x).toBe(pts[1].x);
-  expect(pts[1].y).toBeGreaterThan(pts[0].y);
+  const xs = new Map<number, number>();
+  for (const d of dbs) xs.set(boxOf(laid, d.id).x, (xs.get(boxOf(laid, d.id).x) ?? 0) + 1);
+  expect([...xs.values()].sort()).toEqual([2, 4]);
+  for (const d of dbs) expect(inside(laid, d.id, "Data"), d.id).toBe(true);
+  expectTidy(laid);
 });
 
-test("calls inside the users column next to calls out of it (crashed ELK)", async () => {
+test("an app sits right of the app that calls it", async () => {
+  const laid = await layoutGraph(GRAPH);
+  expect(boxOf(laid, "service:api").x + CARD.width).toBeLessThan(boxOf(laid, "service:pricing").x);
+  expectTidy(laid);
+});
+
+test("a concept with no link still lands in its panel", async () => {
+  const g: Graph = {
+    level: 1,
+    nodes: [node("static_site", "web"), node("service", "api", { exposure: "internal" }), node("database", "analytics"), node("queue", "jobs")],
+    relations: [rel("call", "static_site:web", "service:api", { env: ["API_URL"] })],
+  };
+  const laid = await layoutGraph(g);
+  expect(boxOf(laid, "service:api").x + CARD.width).toBeLessThan(boxOf(laid, "database:analytics").x);
+  expect(inside(laid, "queue:jobs", "Files & messages")).toBe(true);
+});
+
+test("public APIs calling each other, and a call cycle, stay tidy", async () => {
   const g: Graph = {
     level: 1,
     nodes: [
-      node("service", "gateway", { exposure: "public" }),
-      node("service", "middle", { exposure: "public" }),
-      node("service", "zeta", { exposure: "public" }),
-      node("service", "billing", { exposure: "internal" }),
-      node("third_party", "stripe"),
+      node("service", "gateway", { exposure: "public" }), node("service", "middle", { exposure: "public" }),
+      node("service", "zeta", { exposure: "public" }), node("service", "billing", { exposure: "internal" }),
+      node("service", "ledger", { exposure: "internal" }), node("third_party", "stripe"),
     ],
     relations: [
-      rel("call", "service:gateway", "service:zeta", { env: ["ZETA_URL"] }), // middle sits in between
+      rel("call", "service:gateway", "service:zeta", { env: ["ZETA_URL"] }),
       rel("call", "service:middle", "service:zeta", { env: ["ZETA_URL"] }),
       rel("call", "service:zeta", "service:billing", { env: ["BILLING_URL"] }),
+      rel("call", "service:billing", "service:ledger", { env: ["LEDGER_URL"] }),
+      rel("call", "service:ledger", "service:billing", { env: ["BILLING_URL"] }), // a cycle
       rel("use", "service:billing", "third_party:stripe", { env: ["STRIPE_API_KEY"], secret: true }),
     ],
   };
   const laid = await layoutGraph(g);
-  expect(laid.edges).toHaveLength(4);
-  const cards = laid.nodes.filter((n) => n.type === "concept");
-  for (const e of laid.edges) {
-    const pts = e.data!.points;
-    for (let i = 0; i < pts.length - 1; i++) {
-      const [a, b] = [pts[i], pts[i + 1]];
-      expect(a.x === b.x || a.y === b.y).toBe(true);
-      for (const c of cards) {
-        if (c.id === e.source || c.id === e.target) continue;
-        const { x, y } = c.position;
-        const crosses = Math.max(a.x, b.x) > x && Math.min(a.x, b.x) < x + CARD.width &&
-          Math.max(a.y, b.y) > y && Math.min(a.y, b.y) < y + CARD.height;
-        expect(crosses, `${e.id} crosses ${c.id}`).toBe(false);
-      }
-    }
-    const l = e.data!.label!;
-    for (const c of cards) {
-      const { x, y } = c.position;
-      expect(l.x < x + CARD.width && l.x + l.width > x && l.y < y + CARD.height && l.y + l.height > y, `label of ${e.id} on ${c.id}`).toBe(false);
-    }
-  }
+  expect(laid.edges).toHaveLength(6);
+  expect(boxOf(laid, "service:gateway").x).toBeLessThan(boxOf(laid, "service:zeta").x);
+  expectTidy(laid);
 });
 
-describe("layout", async () => {
-  const laid = await layoutGraph(GRAPH);
-  const box = (id: string) => laid.nodes.find((n) => n.id === id)!.position;
-
-  test("every concept is placed, at card size", () => {
-    expect(laid.nodes.filter((n) => n.type === "concept")).toHaveLength(GRAPH.nodes.length);
-    expect(CARD).toEqual({ width: 200, height: 80 }); // name, stack, product
-  });
-
-  test("left to right: each zone starts right of the previous one", () => {
-    const right = (ids: string[]) => Math.max(...ids.map((id) => box(id).x + CARD.width));
-    const left = (ids: string[]) => Math.min(...ids.map((id) => box(id).x));
-    expect(right(["static_site:web", "service:orders"])).toBeLessThan(left(["service:billing", "service:api", "service:pricing"]));
-    expect(right(["service:billing", "service:api", "service:pricing"])).toBeLessThan(
-      left(["database:main", "database:analytics", "cache:sessions", "third_party:stripe", "third_party:sendgrid"]),
-    );
-  });
-
-  test("data (databases and caches) and third parties share the last column, linked or not", () => {
-    const xs = ["database:main", "database:analytics", "cache:sessions", "third_party:stripe", "third_party:sendgrid"].map((id) => box(id).x);
-    expect(new Set(xs).size).toBe(1);
-  });
-
-  test("data and third parties are two panels, third parties under data", () => {
-    const zone = (label: string) => laid.nodes.find((n) => n.type === "zone" && (n.data as { label: string }).label === label)!;
-    const [data, tp] = [zone("Data"), zone("Third parties")];
-    expect(data.position.x).toBe(tp.position.x);
-    const dataBottom = data.position.y + (data.data as { height: number }).height;
-    expect(tp.position.y).toBeGreaterThan(dataBottom);
-    const inside = (id: string, z: typeof data) => {
-      const { width, height } = z.data as { width: number; height: number };
-      const b = box(id);
-      return b.x >= z.position.x && b.x + CARD.width <= z.position.x + width && b.y >= z.position.y && b.y + CARD.height <= z.position.y + height;
-    };
-    for (const id of ["database:main", "database:analytics", "cache:sessions"]) expect(inside(id, data), id).toBe(true);
-    for (const id of ["third_party:stripe", "third_party:sendgrid"]) expect(inside(id, tp), id).toBe(true);
-  });
-
-  test("users reach is one column: sites on top, public services under them", () => {
-    expect(box("service:orders").x).toBe(box("static_site:web").x);
-    expect(box("service:orders").y).toBeGreaterThan(box("static_site:web").y + CARD.height);
-  });
-
-  test("an app sits right of the app that calls it", () => {
-    expect(box("service:api").x + CARD.width).toBeLessThan(box("service:pricing").x);
-  });
-
-  test("zones are drawn behind the cards, with their names", () => {
-    const zones = laid.nodes.filter((n) => n.type === "zone").map((n) => (n.data as { label: string }).label);
-    expect(zones).toEqual(["Users reach", "Apps", "Data", "Third parties"]);
-  });
-
-  test("links never run over or under a card", () => {
-    const cards = laid.nodes.filter((n) => n.type === "concept");
-    for (const e of laid.edges) {
-      const pts = e.data!.points;
-      expect(pts.length).toBeGreaterThanOrEqual(2);
-      for (let i = 0; i < pts.length - 1; i++) {
-        const [a, b] = [pts[i], pts[i + 1]];
-        expect(a.x === b.x || a.y === b.y).toBe(true); // orthogonal
-        for (const c of cards) {
-          if (c.id === e.source || c.id === e.target) continue;
-          const { x, y } = c.position;
-          const crosses =
-            Math.max(a.x, b.x) > x && Math.min(a.x, b.x) < x + CARD.width &&
-            Math.max(a.y, b.y) > y && Math.min(a.y, b.y) < y + CARD.height;
-          expect(crosses, `${e.id} crosses ${c.id}`).toBe(false);
-        }
-      }
-    }
-  });
-
-  test("labels sit on their edge and never on a card", () => {
-    const cards = laid.nodes.filter((n) => n.type === "concept");
-    for (const e of laid.edges) {
-      const l = e.data!.label!;
-      for (const c of cards) {
-        const { x, y } = c.position;
-        const overlaps = l.x < x + CARD.width && l.x + l.width > x && l.y < y + CARD.height && l.y + l.height > y;
-        expect(overlaps, `label of ${e.id} on ${c.id}`).toBe(false);
-      }
-    }
-  });
+test("an empty graph lays out to nothing", async () => {
+  expect(await layoutGraph({ level: 1, nodes: [], relations: [] })).toEqual({ nodes: [], edges: [] });
 });

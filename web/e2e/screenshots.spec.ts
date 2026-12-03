@@ -11,7 +11,7 @@ test.skip(!process.env.SHOTS, "screenshots only on demand");
 
 for (const scheme of ["light", "dark"] as const) {
   test(`screenshot gcp ${scheme}`, async ({ page }) => {
-    await page.setViewportSize({ width: 1100, height: 640 });
+    await page.setViewportSize({ width: 1400, height: 900 });
     await page.emulateMedia({ colorScheme: scheme });
     await page.goto("http://127.0.0.1:4400/");
     await page.getByText("orders", { exact: true }).waitFor();
@@ -22,7 +22,7 @@ for (const scheme of ["light", "dark"] as const) {
 
 for (const scheme of ["light", "dark"] as const) {
   test(`screenshot panel ${scheme}`, async ({ page }) => {
-    await page.setViewportSize({ width: 1100, height: 640 });
+    await page.setViewportSize({ width: 1400, height: 900 });
     await page.emulateMedia({ colorScheme: scheme });
     await page.goto("http://127.0.0.1:4400/");
     await page.getByText("orders", { exact: true }).click();
@@ -32,7 +32,7 @@ for (const scheme of ["light", "dark"] as const) {
   });
 
   test(`screenshot add dialog ${scheme}`, async ({ page }) => {
-    await page.setViewportSize({ width: 1100, height: 640 });
+    await page.setViewportSize({ width: 1400, height: 900 });
     await page.emulateMedia({ colorScheme: scheme });
     await page.goto("/");
     await page.getByRole("button", { name: /add a service or a database/i }).click();
@@ -43,7 +43,7 @@ for (const scheme of ["light", "dark"] as const) {
 }
 
 test("screenshot agent drawer", async ({ page, request }) => {
-  await page.setViewportSize({ width: 1100, height: 640 });
+  await page.setViewportSize({ width: 1400, height: 900 });
   await page.emulateMedia({ colorScheme: "light" });
   const url = "http://127.0.0.1:4400";
   const { id } = await (await request.post(url + "/api/requests", { data: { text: "add a Redis cache in front of orders", node_id: "service:orders" } })).json();
