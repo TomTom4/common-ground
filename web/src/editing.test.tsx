@@ -11,6 +11,7 @@ const FULL = {
   nodes: [
     { id: "database:analytics", kind: "database", name: "analytics", props: { engine: "mysql", size: "small" }, source_refs: [] },
     { id: "database:main", kind: "database", name: "main", props: { engine: "postgres", size: "medium" }, source_refs: [] },
+    { id: "database:events", kind: "database", name: "events", props: { engine: "nosql" }, source_refs: [] },
     {
       id: "service:orders",
       kind: "service",
@@ -70,6 +71,21 @@ test("empty repo: add a database", async () => {
   expect(edits).toEqual([{ op: "add_database", name: "cache", engine: "postgres", size: "small" }]);
   expect(await screen.findByText("Postgres · small")).toBeInTheDocument();
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+test("add a NoSQL database: no size to pick, it scales on its own", async () => {
+  render(<App />);
+  const { u, dialog } = await openAddDialog();
+  await u.click(within(dialog).getByRole("radio", { name: "Database" }));
+  await u.type(within(dialog).getByLabelText("Name"), "events");
+  await u.selectOptions(within(dialog).getByLabelText("Engine"), "nosql");
+  expect(within(dialog).queryByLabelText("Size")).not.toBeInTheDocument();
+
+  graph = { ...EMPTY, nodes: [{ id: "database:events", kind: "database", name: "events", props: { engine: "nosql" }, source_refs: [] }] };
+  await u.click(within(dialog).getByRole("button", { name: "Create" }));
+
+  expect(edits).toEqual([{ op: "add_database", name: "events", engine: "nosql" }]);
+  expect(await screen.findByText("NoSQL · serverless")).toBeInTheDocument();
 });
 
 test("add a service with its stack and scaling", async () => {
@@ -182,6 +198,13 @@ test("a database panel edits the size; the engine is read-only", async () => {
   await u.click(within(panel).getByRole("button", { name: "Save" }));
 
   expect(edits).toEqual([{ op: "set_stack", node_id: "database:main", props: { size: "large" } }]);
+});
+
+test("a NoSQL database panel has nothing to size", async () => {
+  const { panel } = await openPanel("events");
+  expect(within(panel).getByText("NoSQL")).toBeInTheDocument();
+  expect(within(panel).queryByLabelText("Size")).not.toBeInTheDocument();
+  expect(within(panel).queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
 });
 
 test("a refused edit shows its code in the panel", async () => {

@@ -1,4 +1,4 @@
-"""GCP mapping: Cloud Run ↔ Service, Cloud SQL ↔ Database."""
+"""GCP mapping: Cloud Run ↔ Service, Cloud SQL / Firestore ↔ Database."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from common_ground.terraform import Resource, block, unquote
 
 SERVICE = "google_cloud_run_v2_service"
 DATABASE = "google_sql_database_instance"
+NOSQL = "google_firestore_database"
 BUCKET = "google_storage_bucket"
 OBJECT = "google_storage_bucket_object"
 SECRET = "google_secret_manager_secret"
@@ -62,7 +63,11 @@ def _database(r: Resource) -> Node:
 
 
 def _referenced_databases(r: Resource) -> set[str]:
-    return set(re.findall(rf"{DATABASE}\.([\w-]+)", json.dumps(r.body)))
+    return set(re.findall(rf"(?:{DATABASE}|{NOSQL})\.([\w-]+)", json.dumps(r.body)))
+
+
+def database_type(engine: str) -> str:
+    return NOSQL if engine == "nosql" else DATABASE
 
 
 def env_prefix(database: str) -> str:
@@ -123,10 +128,12 @@ def to_graph(resources: list[Resource], locals_: dict, repo: Path, config: Confi
     services = [r for r in resources if r.type == SERVICE]
     for r in services:
         graph.add(_service(r, repo, config))
-    databases = {r.label for r in resources if r.type == DATABASE}
+    databases = {r.label for r in resources if r.type in (DATABASE, NOSQL)}
     for r in resources:
         if r.type == DATABASE:
             graph.add(_database(r))
+        elif r.type == NOSQL:
+            graph.add(Node.create(Kind.DATABASE, r.label, {"engine": "nosql"}, [SourceRef(r.path, r.address)]))
     for r in services:
         for name in sorted(_referenced_databases(r) & databases):
             access = _env(r).get(access_env(name), "rw")
@@ -162,7 +169,15 @@ def database_file(name: str) -> str:
     return f"{name}_db.tf"
 
 
-def render_database(name: str, engine: str, size: str, region: str) -> str:
+def render_database(name: str, engine: str, size: str | None, region: str) -> str:
+    if engine == "nosql":
+        return f'''\
+resource "{NOSQL}" "{name}" {{
+  name        = "{name}"
+  location_id = "{region}"
+  type        = "FIRESTORE_NATIVE"
+}}
+'''
     return f'''\
 resource "{DATABASE}" "{name}" {{
   name                = "{name}"
@@ -267,10 +282,11 @@ def patch_size(doc, name: str, size: str):
     return doc.set_attribute(("resource", DATABASE, name, "settings"), "tier", f'"{SIZE_TIER[size]}"')
 
 
-def patch_link(doc, service: str, database: str, access: str, linked: bool):
+def patch_link(doc, service: str, database: str, access: str, linked: bool, engine: str = "postgres"):
     if not linked:
+        attr = "name" if engine == "nosql" else "connection_name"
         doc = doc.append_child_block(
-            _containers(service), render_env(connection_env(database), f"{DATABASE}.{database}.connection_name")
+            _containers(service), render_env(connection_env(database), f"{database_type(engine)}.{database}.{attr}")
         )
     elif doc.has_block(_containers(service)):
         doc = doc.remove_child_blocks(_containers(service), "env", lambda t: f'"{access_env(database)}"' in t)
@@ -280,16 +296,16 @@ def patch_link(doc, service: str, database: str, access: str, linked: bool):
 def patch_unlink(doc, service: str, database: str):
     if not doc.has_block(_containers(service)):
         return doc
-    ref, name = f"{DATABASE}.{database}.", f'"{access_env(database)}"'
-    return doc.remove_child_blocks(_containers(service), "env", lambda t: ref in t or name in t)
+    refs, name = (f"{DATABASE}.{database}.", f"{NOSQL}.{database}."), f'"{access_env(database)}"'
+    return doc.remove_child_blocks(_containers(service), "env", lambda t: any(r in t for r in refs) or name in t)
 
 
 def remove_service(doc, name: str):
     return doc.remove_block(_svc(name))
 
 
-def remove_database(doc, name: str):
-    return doc.remove_block(("resource", DATABASE, name))
+def remove_database(doc, name: str, engine: str = "postgres"):
+    return doc.remove_block(("resource", database_type(engine), name))
 
 
 # ---- static sites, calls, third parties -------------------------------------

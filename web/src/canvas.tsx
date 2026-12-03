@@ -10,6 +10,7 @@ const LABELS: Record<string, string> = {
   unknown: "?",
   postgres: "Postgres",
   mysql: "MySQL",
+  nosql: "NoSQL",
   redis: "Redis",
   vanilla: "Vanilla",
   react: "React",
@@ -24,7 +25,7 @@ export function subtitle(c: ConceptNode): string {
     case "service":
       return `${label(c.props.framework)} · ${c.props.exposure}`;
     case "database":
-      return `${label(c.props.engine)} · ${c.props.size}`;
+      return `${label(c.props.engine)} · ${c.props.engine === "nosql" ? "serverless" : c.props.size}`;
     case "static_site":
       return `Static site · ${label(c.props.framework)}`;
     case "third_party":

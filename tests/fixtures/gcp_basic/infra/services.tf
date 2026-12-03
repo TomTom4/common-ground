@@ -47,6 +47,10 @@ resource "google_cloud_run_v2_service" "billing" {
         name  = "SENDGRID_URL"
         value = "https://api.sendgrid.com"
       }
+      env {
+        name  = "EVENTS_TABLE"
+        value = google_firestore_database.events.name
+      }
     }
     volumes {
       name = "cloudsql"

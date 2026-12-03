@@ -22,7 +22,7 @@ from common_ground.terraform import has_provider, read_dir
 
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,48}$")
 RESERVED = {"providers"}
-ENGINES = ("postgres", "mysql")
+ENGINES = ("postgres", "mysql", "nosql")  # nosql: Firestore / DynamoDB, serverless, no size
 ACCESS = ("rw", "ro")
 EXPOSURES = ("public", "internal")
 SIZES = ("small", "medium", "large")
@@ -38,7 +38,7 @@ class EditError(Exception):
 class AddDatabase:
     name: str
     engine: str
-    size: str
+    size: str = "small"  # ignored for nosql
 
 
 @dataclass(frozen=True)
@@ -221,7 +221,9 @@ def _bootstrap(repo: Path, config: Config, writes: dict[str, str | None]) -> Non
 def _plan_add_database(e: AddDatabase, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
     _check_name(e.name)
     _check_choice("engine", e.engine, ENGINES)
-    _check_choice("size", e.size, SIZES)
+    nosql = e.engine == "nosql"
+    if not nosql:
+        _check_choice("size", e.size, SIZES)
     _check_new(graph, f"{Kind.DATABASE}:{e.name}")
     prov = _prov(config)
     rel = f"{config.paths.infra}/{prov.database_file(e.name)}"
@@ -232,8 +234,8 @@ def _plan_add_database(e: AddDatabase, graph: ConceptGraph, repo: Path, config: 
     writes[rel] = prov.render_database(e.name, e.engine, e.size, config.region)
 
     expected = graph.copy()
-    expected.add(Node.create(Kind.DATABASE, e.name, {"engine": e.engine, "size": e.size},
-                             [SourceRef(rel, f"{prov.DATABASE}.{e.name}")]))
+    props = {"engine": e.engine} if nosql else {"engine": e.engine, "size": e.size}
+    expected.add(Node.create(Kind.DATABASE, e.name, props, [SourceRef(rel, f"{prov.database_type(e.engine)}.{e.name}")]))
     return _Plan(writes, expected)
 
 
@@ -324,7 +326,7 @@ def _plan_link(e: Link, graph: ConceptGraph, repo: Path, config: Config) -> _Pla
     db = _existing(graph, f"{Kind.DATABASE}:{e.database}")
     rel, doc = _doc(repo, svc)
     linked = any(r.target == db.id for r in graph.relations_from(svc.id))
-    doc = _prov(config).patch_link(doc, e.service, e.database, e.access, linked)
+    doc = _prov(config).patch_link(doc, e.service, e.database, e.access, linked, db.props.get("engine", "postgres"))
 
     expected = graph.copy()
     expected.unlink(svc.id, db.id)
@@ -352,6 +354,8 @@ def _plan_set_stack(e: SetStack, graph: ConceptGraph, repo: Path, config: Config
         raise EditError("IMMUTABLE", f"{', '.join(sorted(keys & _IMMUTABLE[node.kind]))} can't change after creation")
     if not _SETTABLE[node.kind]:
         raise EditError("INVALID_VALUE", f"a {node.kind} has no stack props to change")
+    if node.props.get("engine") == "nosql" and keys:
+        raise EditError("INVALID_VALUE", "a NoSQL database has no size: it scales on its own")
     unknown = keys - _SETTABLE[node.kind]
     if unknown:
         raise EditError("INVALID_VALUE", f"unknown {node.kind} props: {', '.join(sorted(unknown))}")
@@ -424,7 +428,7 @@ def _plan_remove(e: Remove, graph: ConceptGraph, repo: Path, config: Config) -> 
         if (repo / config.paths.sites / node.name).exists():
             notes.append(f"{config.paths.sites}/{node.name} kept: delete the code yourself if you don't need it")
     else:
-        docs.set(rel, prov.remove_database(docs.get(rel), node.name))
+        docs.set(rel, prov.remove_database(docs.get(rel), node.name, node.props.get("engine", "postgres")))
     expected.remove(node.id)
     return _Plan(docs.writes(), expected, notes)
 

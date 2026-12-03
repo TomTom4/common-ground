@@ -335,3 +335,47 @@ def test_hand_written_cache_link_can_be_removed(fixture, tmp_path):
     shutil.copytree(FIXTURES / fixture, repo)
     apply(repo, UnlinkCache("orders", "sessions"))
     assert ("link", "service:orders", "cache:sessions") not in relations(repo)
+
+
+# ---- NoSQL database ------------------------------------------------------------------
+
+NOSQL_TYPE = {"gcp": "google_firestore_database", "aws": "aws_dynamodb_table"}
+
+
+def test_nosql_scenario(empty):
+    apply(empty, AddService("api", framework="fastapi"))
+    apply(empty, AddDatabase("events", engine="nosql"))
+    node = extract(empty).get("database:events")
+    assert node.props == {"engine": "nosql"}  # serverless: no size
+    provider = "aws" if "aws" in (empty / CONFIG_FILE).read_text() else "gcp"
+    assert node.source_refs[0].address == f"{NOSQL_TYPE[provider]}.events"
+    fmt_clean(empty)
+
+    apply(empty, Link("api", "events", access="ro"))
+    assert shape(empty)[1] == {("service:api", "database:events"): "ro"}
+    text = (empty / "infra" / "api.tf").read_text()
+    assert "EVENTS_DB_CONNECTION" in text and f"{NOSQL_TYPE[provider]}.events.name" in text
+    apply(empty, Link("api", "events", access="rw"))
+    assert shape(empty)[1] == {("service:api", "database:events"): "rw"}
+    fmt_clean(empty)
+
+    with pytest.raises(EditError) as e:
+        apply(empty, SetStack("database:events", {"size": "large"}))
+    assert e.value.code == "INVALID_VALUE"
+
+    apply(empty, Unlink("api", "events"))
+    assert shape(empty)[1] == {}
+    apply(empty, Remove("database:events"))
+    apply(empty, Remove("service:api"))
+    assert sorted(p.name for p in (empty / "infra").iterdir()) == ["providers.tf"]
+
+
+def test_sql_and_nosql_side_by_side(empty):
+    apply(empty, AddService("api", framework="fastapi"))
+    apply(empty, AddDatabase("main", engine="postgres", size="small"))
+    apply(empty, AddDatabase("events", engine="nosql"))
+    apply(empty, Link("api", "main"))
+    apply(empty, Link("api", "events"))
+    assert shape(empty)[1] == {("service:api", "database:main"): "rw", ("service:api", "database:events"): "rw"}
+    apply(empty, Unlink("api", "main"))
+    assert shape(empty)[1] == {("service:api", "database:events"): "rw"}

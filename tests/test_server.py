@@ -94,11 +94,11 @@ class TestRealExtraction:
         fixture = Path(__file__).parent / "fixtures" / "gcp_basic"
         body = TestClient(create_app(fixture, static_dir=static)).get("/api/graph").json()
         assert [n["id"] for n in body["nodes"]] == [
-            "cache:sessions", "database:analytics", "database:main", "service:billing", "service:orders",
+            "cache:sessions", "database:analytics", "database:events", "database:main", "service:billing", "service:orders",
             "static_site:web", "third_party:sendgrid", "third_party:stripe",
         ]
         kinds = sorted(r["kind"] for r in body["relations"])
-        assert kinds == ["call", "call", "link", "link", "link", "use", "use"]
+        assert kinds == ["call", "call", "link", "link", "link", "link", "use", "use"]
 
     def test_extraction_error_is_typed_json(self, repo, static):
         (repo / "infra").mkdir()

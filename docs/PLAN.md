@@ -93,18 +93,20 @@ Each one is read from and written to Terraform on GCP and AWS, linked to apps by
 
 | Order | Concept | Zone | GCP | AWS | Link in code |
 |---|---|---|---|---|---|
-| 1 | **Cache** (Redis) | data & third parties | Memorystore (`google_redis_instance`) | ElastiCache (`aws_elasticache_cluster`) | `<NAME>_URL` |
-| 1 | **NoSQL database** | data & third parties | Firestore | DynamoDB | `<NAME>_DB_*`, rw/ro |
-| 1 | **Bucket** (files, uploads) | data & third parties | GCS | S3 | `<NAME>_BUCKET` + IAM read or read-write |
-| 2 | **Queue** (one consumer per message) | data & third parties | Cloud Tasks / Pub/Sub pull | SQS; Amazon MQ for RabbitMQ | `<NAME>_QUEUE_URL` |
+| 1 | ✅ **Cache** (Redis) | data | Memorystore (`google_redis_instance`) | ElastiCache (`aws_elasticache_cluster`) | `<NAME>_URL` |
+| 1 | ✅ **NoSQL database**: a database with engine `nosql`, serverless, no size | data | Firestore (`google_firestore_database`) | DynamoDB (`aws_dynamodb_table`, `pk`/`sk` keys, on demand) | `<NAME>_DB_*`, rw/ro |
+| 1 | **Bucket** (files, uploads) | data | GCS | S3 | `<NAME>_BUCKET` + IAM read or read-write |
+| 2 | **Queue** (one consumer per message) | data | Cloud Tasks / Pub/Sub pull | SQS; Amazon MQ for RabbitMQ | `<NAME>_QUEUE_URL` |
 | 2 | **Worker** (long-running consumer, no URL) | apps | Cloud Run worker pool / service | ECS service, no load balancer | reads a queue |
 | 2 | **Job** (run to completion, on demand or cron) | apps | Cloud Run Jobs + Cloud Scheduler | ECS task + EventBridge Scheduler | |
-| 3 | **Pub/Sub topic** (fan-out) | data & third parties | Pub/Sub | SNS (+ SQS), EventBridge | `<NAME>_TOPIC` |
+| 3 | **Pub/Sub topic** (fan-out) | data | Pub/Sub | SNS (+ SQS), EventBridge | `<NAME>_TOPIC` |
 | 4 | **Domain** (DNS) | new **edge** zone, left of users reach | Cloud DNS | Route 53 | record → gateway |
 | 4 | **Gateway** (reverse proxy), with a **CDN** toggle | edge | external HTTPS load balancer (+ Cloud CDN) | ALB (+ CloudFront) | route → service or site |
 | 5 | **API gateway** (keys, quotas, auth) | edge | API Gateway / Apigee | API Gateway | route → service |
 
+- Canvas: the last column holds two panels, **Data** on top (databases, caches, and the data concepts above), **Third parties** under it.
 - Model the **role**, not the product: Redis can back a Cache or a Queue.
+- Known gap: no IAM yet for apps to reach Firestore / DynamoDB (nor Cloud SQL); the link is the env vars only.
 - RabbitMQ: managed on AWS (Amazon MQ) only; on GCP it is a self-hosted service or a third party (CloudAMQP).
 - Kafka later: heavier, and Pub/Sub covers most apps.
 - With a gateway, the "public = users reach" rule needs revisiting: the gateway is the public part, the services behind it can be internal.

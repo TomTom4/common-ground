@@ -15,3 +15,9 @@ resource "google_sql_database_instance" "analytics" {
     tier = "db-f1-micro"
   }
 }
+
+resource "google_firestore_database" "events" {
+  name        = "events"
+  location_id = "europe-west1"
+  type        = "FIRESTORE_NATIVE"
+}

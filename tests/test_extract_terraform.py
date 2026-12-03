@@ -35,6 +35,8 @@ def test_gcp_basic_golden():
                      image="europe-docker.pkg.dev/acme/billing:latest"))
     expected.add(db("main", engine="postgres", size="medium"))
     expected.add(db("analytics", engine="mysql", size="small"))
+    expected.add(Node.create(Kind.DATABASE, "events", {"engine": "nosql"},
+                             [SourceRef("infra/database.tf", "google_firestore_database.events")]))
     expected.add(Node.create(Kind.STATIC_SITE, "web", {"framework": "react"},
                              [SourceRef("infra/web.tf", "google_storage_bucket.web")]))
     expected.add(Node.create(Kind.THIRD_PARTY, "stripe", {},
@@ -45,6 +47,8 @@ def test_gcp_basic_golden():
     # env var reference and Cloud SQL volume both count as a link
     expected.link(Relation(RelationKind.LINK, "service:orders", "database:main", {"access": "rw"}))
     expected.link(Relation(RelationKind.LINK, "service:billing", "database:main", {"access": "rw"}))
+    # a Firestore database is a NoSQL database; any reference to it links
+    expected.link(Relation(RelationKind.LINK, "service:billing", "database:events", {"access": "rw"}))
     # an env var referencing a cache links the app to it
     expected.link(Relation(RelationKind.LINK, "service:orders", "cache:sessions", {"env": ["SESSIONS_URL"]}))
     # an env var holding another app's URL is a call; so is a key in a site's config.json
@@ -130,6 +134,7 @@ def test_aws_source_refs_point_at_ecs_rds_s3_and_secrets_manager():
     g = extract(FIXTURES / "aws_basic")
     assert g.get("service:orders").source_refs[0] == SourceRef("infra/services.tf", "aws_ecs_service.orders")
     assert g.get("database:main").source_refs[0] == SourceRef("infra/database.tf", "aws_db_instance.main")
+    assert g.get("database:events").source_refs[0] == SourceRef("infra/database.tf", "aws_dynamodb_table.events")
     assert g.get("static_site:web").source_refs[0] == SourceRef("infra/web.tf", "aws_s3_bucket.web")
     assert g.get("third_party:stripe").source_refs[0] == SourceRef(
         "infra/secrets.tf", "aws_secretsmanager_secret.stripe_api_key")

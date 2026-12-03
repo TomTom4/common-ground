@@ -41,6 +41,20 @@ test.describe("from an empty repo", () => {
     expect(existsSync(join(EDIT_EMPTY_REPO, "infra", "providers.tf"))).toBe(true);
   });
 
+  test("add a NoSQL database: Firestore in Terraform, no size", async ({ page }) => {
+    await page.goto(EDIT_EMPTY_URL);
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "New concept" });
+    await dialog.getByText("Database", { exact: true }).click();
+    await dialog.getByLabel("Name").fill("events");
+    await dialog.getByLabel("Engine").selectOption("nosql");
+    await expect(dialog.getByLabel("Size")).toHaveCount(0);
+    await dialog.getByRole("button", { name: "Create" }).click();
+
+    await expect(page.getByText("NoSQL · serverless")).toBeVisible();
+    expect(terraform(EDIT_EMPTY_REPO)).toContain('resource "google_firestore_database" "events"');
+  });
+
   test("add a service: Cloud Run in Terraform, FastAPI skeleton in services/", async ({ page }) => {
     await page.goto(EDIT_EMPTY_URL);
     await page.getByRole("button", { name: "Add", exact: true }).click();

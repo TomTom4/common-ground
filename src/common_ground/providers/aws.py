@@ -23,6 +23,7 @@ SERVICE = "aws_ecs_service"
 TASK = "aws_ecs_task_definition"
 SCALING = "aws_appautoscaling_target"
 DATABASE = "aws_db_instance"
+NOSQL = "aws_dynamodb_table"
 BUCKET = "aws_s3_bucket"
 WEBSITE = "aws_s3_bucket_website_configuration"
 OBJECT = "aws_s3_object"
@@ -41,6 +42,10 @@ def secrets_local(service: str) -> str:
 
 def env_prefix(database: str) -> str:
     return database.upper().replace("-", "_")
+
+
+def database_type(engine: str) -> str:
+    return NOSQL if engine == "nosql" else DATABASE
 
 
 def connection_env(database: str) -> str:
@@ -68,7 +73,7 @@ def to_graph(resources: list[Resource], locals_: dict[str, tuple[Any, str]], rep
     graph = ConceptGraph()
     by_key = {(r.type, r.label): r for r in resources}
     services = [r for r in resources if r.type == SERVICE]
-    databases = {r.label for r in resources if r.type == DATABASE}
+    databases = {r.label for r in resources if r.type in (DATABASE, NOSQL)}
 
     for r in services:
         net = block(r.body, "network_configuration")
@@ -94,6 +99,8 @@ def to_graph(resources: list[Resource], locals_: dict[str, tuple[Any, str]], rep
             engine = engine if engine in ("postgres", "mysql") else "other"
             size = _size(unquote(r.body.get("instance_class", '""')))
             graph.add(Node.create(Kind.DATABASE, r.label, {"engine": engine, "size": size}, [SourceRef(r.path, r.address)]))
+        elif r.type == NOSQL:
+            graph.add(Node.create(Kind.DATABASE, r.label, {"engine": "nosql"}, [SourceRef(r.path, r.address)]))
 
     for r in services:
         env = locals_.get(env_local(r.label), ({}, ""))[0]
@@ -101,7 +108,7 @@ def to_graph(resources: list[Resource], locals_: dict[str, tuple[Any, str]], rep
         parts = [r.body, env]
         if (TASK, r.label) in by_key:
             parts.append(by_key[(TASK, r.label)].body)
-        refs = set(re.findall(rf"{DATABASE}\.([\w-]+)", json.dumps(parts)))
+        refs = set(re.findall(rf"(?:{DATABASE}|{NOSQL})\.([\w-]+)", json.dumps(parts)))
         for name in sorted(refs & databases):
             access = unquote(env.get(access_env(name), '"rw"'))
             graph.link(Relation(RelationKind.LINK, f"service:{r.label}", f"database:{name}", {"access": access}))
@@ -262,7 +269,27 @@ locals {{
 '''
 
 
-def render_database(name: str, engine: str, size: str, region: str) -> str:
+def render_database(name: str, engine: str, size: str | None, region: str) -> str:
+    if engine == "nosql":
+        # One table, single-table design: generic partition and sort keys, billed per request.
+        return f'''\
+resource "{NOSQL}" "{name}" {{
+  name         = "{name}"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "pk"
+  range_key    = "sk"
+
+  attribute {{
+    name = "pk"
+    type = "S"
+  }}
+
+  attribute {{
+    name = "sk"
+    type = "S"
+  }}
+}}
+'''
     return f'''\
 resource "{DATABASE}" "{name}" {{
   identifier                  = "{name}"
@@ -300,17 +327,18 @@ def patch_size(doc, name: str, size: str):
     return doc.set_attribute(("resource", DATABASE, name), "instance_class", f'"{SIZE_CLASS[size]}"')
 
 
-def patch_link(doc, service: str, database: str, access: str, linked: bool):
+def patch_link(doc, service: str, database: str, access: str, linked: bool, engine: str = "postgres"):
     local = env_local(service)
     if not linked:
-        doc = doc.set_object_key(("locals",), local, connection_env(database), f"{DATABASE}.{database}.endpoint")
+        attr = "name" if engine == "nosql" else "endpoint"
+        doc = doc.set_object_key(("locals",), local, connection_env(database), f"{database_type(engine)}.{database}.{attr}")
     return doc.set_object_key(("locals",), local, access_env(database), f'"{access}"')
 
 
 def patch_unlink(doc, service: str, database: str):
-    ref = f"{DATABASE}.{database}."
+    refs = (f"{DATABASE}.{database}.", f"{NOSQL}.{database}.")
     return doc.remove_object_keys(("locals",), env_local(service),
-                                  lambda k, v: ref in v or k == access_env(database))
+                                  lambda k, v: any(r in v for r in refs) or k == access_env(database))
 
 
 def _remove_locals(doc, names: list[str]):
@@ -329,8 +357,8 @@ def remove_service(doc, name: str):
     return _remove_locals(doc, [env_local(name), secrets_local(name)])
 
 
-def remove_database(doc, name: str):
-    return doc.remove_block(("resource", DATABASE, name))
+def remove_database(doc, name: str, engine: str = "postgres"):
+    return doc.remove_block(("resource", database_type(engine), name))
 
 
 # ---- static sites, calls, third parties -------------------------------------
