@@ -43,6 +43,7 @@ EDIT_OPS = {
     "link_queue": edits.LinkQueue,
     "unlink_queue": edits.UnlinkQueue,
     "add_worker": edits.AddWorker,
+    "add_job": edits.AddJob,
 }
 
 

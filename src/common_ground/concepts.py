@@ -22,6 +22,7 @@ class Kind(StrEnum):
     BUCKET = "bucket"  # private object storage: files, uploads
     WORKER = "worker"  # long-running app with no URL: consumes a queue
     QUEUE = "queue"  # messages, each handled by one consumer (Pub/Sub, SQS)
+    JOB = "job"  # app that runs to completion, on demand or on a schedule (cron)
 
 
 _LEVEL: dict[Kind, int] = {
@@ -33,6 +34,7 @@ _LEVEL: dict[Kind, int] = {
     Kind.BUCKET: 1,
     Kind.QUEUE: 1,
     Kind.WORKER: 1,
+    Kind.JOB: 1,
 }
 
 

@@ -129,6 +129,26 @@ if __name__ == "__main__":
     }
 
 
+def job(name: str) -> dict[str, str]:
+    """A script that does its work once and exits: the schedule (or you) starts it again."""
+    return {
+        "pyproject.toml": _pyproject(name, []),
+        "Dockerfile": _dockerfile("uv run python job.py"),
+        "job.py": f'''\
+"""{name}: a job. It runs once, then exits; a failure exits non-zero."""
+
+
+def main() -> None:
+    # TODO: do the work (its env vars are on this job: databases, buckets, queues...).
+    print("{name} done")
+
+
+if __name__ == "__main__":
+    main()
+''',
+    }
+
+
 def render(framework: str, service: str) -> dict[str, str]:
     return {"fastapi": fastapi, "django": django}[framework](service)
 

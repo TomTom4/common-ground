@@ -18,7 +18,7 @@ from common_ground import providers
 from common_ground.providers import atlas
 from common_ground import skeletons
 from common_ground.hcl_patch import HclDocument, PatchError
-from common_ground.providers.common import QUEUE_MODES, bucket_env, secret_env, secret_label, url_env
+from common_ground.providers.common import APP_KINDS, QUEUE_MODES, bucket_env, cron_error, secret_env, secret_label, url_env
 from common_ground.terraform import has_provider, read_dir
 
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,48}$")
@@ -167,6 +167,15 @@ class AddWorker:
 
 
 @dataclass(frozen=True)
+class AddJob:
+    """An app that runs to completion: started by hand (schedule "") or on a cron schedule, in UTC."""
+
+    name: str
+    schedule: str = ""
+    image: str | None = None  # the image your CI pushes; None runs the provider's sample image
+
+
+@dataclass(frozen=True)
 class AddQueue:
     name: str
 
@@ -188,13 +197,14 @@ class UnlinkQueue:
 
 Edit = (AddDatabase | AddService | Link | Unlink | SetStack | Remove
         | AddStaticSite | Call | Uncall | UseThirdParty | DropThirdParty | AddCache | LinkCache | UnlinkCache
-        | AddBucket | LinkBucket | UnlinkBucket | AddQueue | LinkQueue | UnlinkQueue | AddWorker)
+        | AddBucket | LinkBucket | UnlinkBucket | AddQueue | LinkQueue | UnlinkQueue | AddWorker | AddJob)
 
 # Changing these would mean rewriting app code or migrating data: not an infra edit.
 _IMMUTABLE = {Kind.SERVICE: {"framework"}, Kind.DATABASE: {"engine"},
-              Kind.STATIC_SITE: {"framework"}, Kind.THIRD_PARTY: set(), Kind.CACHE: {"engine"}, Kind.BUCKET: set(), Kind.QUEUE: set(), Kind.WORKER: set()}
+              Kind.STATIC_SITE: {"framework"}, Kind.THIRD_PARTY: set(), Kind.CACHE: {"engine"}, Kind.BUCKET: set(), Kind.QUEUE: set(), Kind.WORKER: set(), Kind.JOB: set()}
 _SETTABLE = {Kind.SERVICE: {"exposure", "min_instances", "max_instances", "image"}, Kind.DATABASE: {"size"},
-             Kind.STATIC_SITE: set(), Kind.THIRD_PARTY: set(), Kind.CACHE: {"size"}, Kind.BUCKET: set(), Kind.QUEUE: set(), Kind.WORKER: {"instances", "image"}}
+             Kind.STATIC_SITE: set(), Kind.THIRD_PARTY: set(), Kind.CACHE: {"size"}, Kind.BUCKET: set(), Kind.QUEUE: set(), Kind.WORKER: {"instances", "image"},
+             Kind.JOB: {"schedule", "image"}}
 
 
 @dataclass
@@ -242,19 +252,25 @@ def _check_image(image: str) -> None:
 
 def _check_new(graph: ConceptGraph, node_id: str) -> None:
     kind, name = node_id.split(":", 1)
-    # services and workers share one name space: env vars and resources are named after the app
-    ids = [f"{k}:{name}" for k in (Kind.SERVICE, Kind.WORKER)] if kind in (Kind.SERVICE, Kind.WORKER) else [node_id]
+    # apps (services, workers, jobs) share one name space: env vars and resources are named after the app
+    ids = [f"{k}:{name}" for k in APP_KINDS] if kind in APP_KINDS else [node_id]
     for i in ids:
         if graph.has(i):
             raise EditError("ALREADY_EXISTS", f"{i} already exists")
 
 
 def _app(graph: ConceptGraph, name: str) -> Node:
-    """A service or a worker, by name."""
-    for kind in (Kind.SERVICE, Kind.WORKER):
+    """A service, a worker or a job, by name."""
+    for kind in APP_KINDS:
         if graph.has(f"{kind}:{name}"):
             return graph.get(f"{kind}:{name}")
-    raise EditError("UNKNOWN_NODE", f"no service or worker named {name}")
+    raise EditError("UNKNOWN_NODE", f"no service, worker or job named {name}")
+
+
+def _check_schedule(schedule: str) -> None:
+    error = cron_error(schedule)
+    if error:
+        raise EditError("INVALID_VALUE", f"schedule={schedule!r}: {error}")
 
 
 def _check_free(repo: Path, rel: str) -> None:
@@ -458,6 +474,13 @@ def _plan_set_stack(e: SetStack, graph: ConceptGraph, repo: Path, config: Config
             doc = prov.patch_image(doc, node.name, props["image"])
         if "instances" in e.props:
             doc = prov.patch_instances(doc, node.name, props["instances"])
+    elif node.kind is Kind.JOB:
+        if "schedule" in e.props:
+            _check_schedule(props["schedule"])
+            doc = prov.patch_schedule(doc, node.name, props["schedule"], config.region)
+        if "image" in e.props:
+            _check_image(props["image"])
+            doc = prov.patch_image(doc, node.name, props["image"])
     elif node.kind is Kind.CACHE:
         _check_choice("size", props["size"], SIZES)
         doc = prov.patch_cache_size(doc, node.name, props["size"])
@@ -500,14 +523,15 @@ def _plan_remove(e: Remove, graph: ConceptGraph, repo: Path, config: Config) -> 
     if users:
         raise EditError("IN_USE", f"{node.id} is used by {', '.join(r.source for r in users)}; remove those links first")
     rel = node.source_refs[0].path
-    if node.kind in (Kind.SERVICE, Kind.WORKER):
+    if node.kind in APP_KINDS:
         for link in graph.relations_from(node.id):
             kind, target = link.target.split(":", 1)
             if kind == Kind.BUCKET:
                 _drop_grants(docs, repo, config, node.name, target)
             elif kind == Kind.QUEUE:
                 _drop_grants(docs, repo, config, node.name, target, _prov(config).queue_grants)
-        docs.set(rel, prov.remove_service(docs.get(rel), node.name))
+        remove = prov.remove_job if node.kind is Kind.JOB else prov.remove_service
+        docs.set(rel, remove(docs.get(rel), node.name))
         if (repo / config.paths.services / node.name).exists():
             notes.append(f"{config.paths.services}/{node.name} kept: delete the code yourself if you don't need it")
         for use in graph.relations_from(node.id):
@@ -563,7 +587,7 @@ def _plan_add_static_site(e: AddStaticSite, graph: ConceptGraph, repo: Path, con
 
 def _plan_call(e: Call, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
     src, tgt = _existing(graph, e.source), _existing(graph, e.target)
-    if src.kind not in (Kind.SERVICE, Kind.WORKER, Kind.STATIC_SITE) or tgt.kind is not Kind.SERVICE or src.id == tgt.id:
+    if src.kind not in (*APP_KINDS, Kind.STATIC_SITE) or tgt.kind is not Kind.SERVICE or src.id == tgt.id:
         raise EditError("INVALID_VALUE", f"{src.id} can't call {tgt.id}: only a service has a URL to call")
     if _relation(graph, RelationKind.CALL, src.id, tgt.id):
         raise EditError("ALREADY_EXISTS", f"{src.id} already calls {tgt.id}")
@@ -826,6 +850,31 @@ def _plan_add_worker(e: AddWorker, graph: ConceptGraph, repo: Path, config: Conf
     return _Plan(writes, expected, [f"{folder}: a Python worker loop (worker.py)"])
 
 
+def _plan_add_job(e: AddJob, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
+    _check_name(e.name)
+    _check_schedule(e.schedule)
+    if e.image is not None:
+        _check_image(e.image)
+    _check_new(graph, f"{Kind.JOB}:{e.name}")
+    prov = _prov(config)
+    image = e.image or prov.PLACEHOLDER_IMAGE
+    rel = f"{config.paths.infra}/{prov.service_file(e.name)}"
+    folder = f"{config.paths.services}/{e.name}"
+    _check_free(repo, rel)
+    _check_free(repo, folder)
+
+    writes: dict[str, str | None] = {}
+    _bootstrap(repo, config, writes)
+    writes[rel] = prov.render_job(e.name, e.schedule, config.region, image)
+    for sub, text in skeletons.job(e.name).items():
+        writes[f"{folder}/{sub}"] = text
+
+    expected = graph.copy()
+    expected.add(Node.create(Kind.JOB, e.name, {"schedule": e.schedule, "image": image},
+                             [SourceRef(rel, f"{prov.JOB}.{e.name}")]))
+    return _Plan(writes, expected, [f"{folder}: a Python script that runs once and exits (job.py)"])
+
+
 _PLANNERS = {
     SetStack: _plan_set_stack,
     Remove: _plan_remove,
@@ -848,6 +897,7 @@ _PLANNERS = {
     LinkQueue: _plan_link_queue,
     UnlinkQueue: _plan_unlink_queue,
     AddWorker: _plan_add_worker,
+    AddJob: _plan_add_job,
 }
 
 

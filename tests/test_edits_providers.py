@@ -593,3 +593,80 @@ def test_worker_refusals(empty, edit, code):
     with pytest.raises(EditError) as e:
         apply(empty, edit)
     assert e.value.code == code
+
+
+# ---- job ----------------------------------------------------------------------------
+
+from common_ground.edits import AddJob  # noqa: E402
+
+JOB_TYPE = {"gcp": "google_cloud_run_v2_job", "aws": "aws_ecs_task_definition"}
+SCHEDULER = {"gcp": "google_cloud_scheduler_job", "aws": "aws_scheduler_schedule"}
+
+
+def infra_text(repo):
+    return "".join(p.read_text() for p in sorted((repo / "infra").glob("*.tf")))
+
+
+def test_job_scenario(empty):
+    provider = provider_of(empty)
+    apply(empty, AddService("api", framework="fastapi"))
+    apply(empty, AddJob("report"))  # on demand
+    node = extract(empty).get("job:report")
+    assert {k: v for k, v in node.props.items() if k != "image"} == {"schedule": ""}
+    assert node.source_refs[0].address == f"{JOB_TYPE[provider]}.report"
+    assert (empty / "services" / "report" / "job.py").exists()
+    assert extract(empty).get("service:api").kind == "service"  # a job is not read as a service
+    assert SCHEDULER[provider] not in infra_text(empty)
+    fmt_clean(empty)
+
+    # a job uses what a service uses, and calls services
+    apply(empty, AddDatabase("main", engine="postgres", size="small"))
+    apply(empty, AddQueue("jobs"))
+    apply(empty, AddBucket("files"))
+    apply(empty, AddCache("hot"))
+    for edit in [Link("report", "main", access="ro"), LinkQueue("report", "jobs", mode="send"),
+                 LinkBucket("report", "files", access="rw"), LinkCache("report", "hot"),
+                 UseThirdParty("report", "sendgrid"), Call("job:report", "service:api")]:
+        apply(empty, edit)
+    rels = relations(empty)
+    assert {target for (_, source, target) in rels if source == "job:report"} == {
+        "database:main", "queue:jobs", "bucket:files", "cache:hot", "third_party:sendgrid", "service:api"}
+    fmt_clean(empty)
+
+    # on a schedule (cron, UTC), then a different one, then on demand again
+    for schedule in ["0 3 * * *", "30 2 * * 1", "*/15 * * * *"]:
+        apply(empty, SetStack("job:report", {"schedule": schedule}))
+        assert extract(empty).get("job:report").props["schedule"] == schedule
+        assert SCHEDULER[provider] in infra_text(empty)
+        fmt_clean(empty)
+    apply(empty, SetStack("job:report", {"schedule": ""}))
+    assert extract(empty).get("job:report").props["schedule"] == ""
+    assert SCHEDULER[provider] not in infra_text(empty)
+
+    apply(empty, AddJob("nightly", schedule="0 4 * * *"))
+    assert extract(empty).get("job:nightly").props["schedule"] == "0 4 * * *"
+    fmt_clean(empty)
+
+    apply(empty, Remove("job:report"))  # its env vars and grants go with it
+    apply(empty, Remove("job:nightly"))  # and its schedule
+    assert not any(i.startswith("job:") for i in ids(empty))
+    assert not any(source.startswith("job:") for (_, source, _) in relations(empty))
+    assert SCHEDULER[provider] not in infra_text(empty)
+    fmt_clean(empty)
+
+
+@pytest.mark.parametrize("edit, code", [
+    (Call("service:api", "job:report"), "INVALID_VALUE"),  # a job has no URL
+    (AddService("report", framework="fastapi"), "ALREADY_EXISTS"),  # one name per app
+    (AddWorker("report"), "ALREADY_EXISTS"),
+    (AddJob("x", schedule="every day"), "INVALID_VALUE"),
+    (AddJob("x", schedule="0 3 1 * 1"), "INVALID_VALUE"),  # day of month and weekday: not portable
+    (SetStack("job:report", {"schedule": "61 * * * *"}), "INVALID_VALUE"),
+    (SetStack("job:report", {"exposure": "public"}), "INVALID_VALUE"),
+])
+def test_job_refusals(empty, edit, code):
+    apply(empty, AddService("api", framework="fastapi"))
+    apply(empty, AddJob("report"))
+    with pytest.raises(EditError) as e:
+        apply(empty, edit)
+    assert e.value.code == code

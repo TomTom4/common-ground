@@ -68,10 +68,43 @@ def _refs(text: str, rtype: str) -> list[str]:
     return re.findall(rf"{re.escape(rtype)}\.([\w-]+)", text)
 
 
+APP_KINDS = (Kind.SERVICE, Kind.WORKER, Kind.JOB)
+
+
 def app_id(graph: ConceptGraph, name: str) -> str:
-    """An app is a service or a worker; their names are unique across both."""
-    worker = f"{Kind.WORKER}:{name}"
-    return worker if graph.has(worker) else f"{Kind.SERVICE}:{name}"
+    """An app is a service, a worker or a job; their names are unique across all three."""
+    for kind in (Kind.WORKER, Kind.JOB):
+        if graph.has(f"{kind}:{name}"):
+            return f"{kind}:{name}"
+    return f"{Kind.SERVICE}:{name}"
+
+
+# ---- cron schedules: 5 fields, UTC, the subset both Cloud Scheduler and EventBridge run ----
+
+_CRON_FIELDS = (("minute", 0, 59), ("hour", 0, 23), ("day of month", 1, 31), ("month", 1, 12), ("weekday", 0, 6))
+_CRON_TOKEN = re.compile(r"^(\*|\d+(?:-\d+)?)(?:/(\d+))?$")
+
+
+def cron_error(schedule: str) -> str | None:
+    """Why this cron can't run on every cloud, or None. "" means on demand: no schedule."""
+    if schedule == "":
+        return None
+    fields = schedule.split()
+    if len(fields) != 5:
+        return "use 5 fields: minute hour day-of-month month weekday (e.g. 0 3 * * *)"
+    for value, (name, lo, hi) in zip(fields, _CRON_FIELDS):
+        for token in value.split(","):
+            m = _CRON_TOKEN.match(token)
+            if not m:
+                return f"{name} {value!r}: use numbers, ranges (1-5), lists (1,3) or steps (*/15)"
+            if name == "weekday" and m.group(2):
+                return f"weekday {value!r}: no steps on weekdays"
+            numbers = [int(n) for n in re.findall(r"\d+", m.group(1))]
+            if any(n < lo or n > hi for n in numbers):
+                return f"{name} {value!r}: between {lo} and {hi}"
+    if fields[2] != "*" and fields[4] != "*":
+        return "set a day of month or a weekday, not both (AWS can't run both)"
+    return None
 
 
 def add_app_relations(

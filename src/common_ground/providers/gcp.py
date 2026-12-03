@@ -18,7 +18,8 @@ from common_ground.terraform import Resource, block, unquote
 
 SERVICE = "google_cloud_run_v2_service"
 WORKER = "google_cloud_run_v2_worker_pool"
-APP_TYPES = (SERVICE, WORKER)
+JOB = "google_cloud_run_v2_job"
+APP_TYPES = (SERVICE, WORKER, JOB)
 DATABASE = "google_sql_database_instance"
 BUCKET = "google_storage_bucket"
 OBJECT = "google_storage_bucket_object"
@@ -45,6 +46,21 @@ def _service(r: Resource, repo: Path, config: Config) -> Node:
             "ui": detect_ui(repo / config.paths.services / r.label),
             "image": unquote(block(r.body, "template", "containers").get("image", '""')),
         },
+        [SourceRef(r.path, r.address)],
+    )
+
+
+def _template(r: Resource) -> dict:
+    """Where the containers are: a job nests them one level deeper (template.template)."""
+    return block(r.body, "template", "template") if r.type == JOB else block(r.body, "template")
+
+
+def _job(r: Resource, resources: list[Resource]) -> Node:
+    schedule = next((unquote(s.body.get("schedule", '""')) for s in resources
+                     if s.type == SCHEDULER and f"{JOB}.{r.label}." in json.dumps(s.body)), "")
+    return Node.create(
+        Kind.JOB, r.label,
+        {"schedule": schedule, "image": unquote(block(_template(r), "containers").get("image", '""'))},
         [SourceRef(r.path, r.address)],
     )
 
@@ -97,7 +113,7 @@ def access_env(database: str) -> str:
 
 def _env(r: Resource) -> dict[str, str]:
     out: dict[str, str] = {}
-    for containers in block(r.body, "template").get("containers", []):
+    for containers in _template(r).get("containers", []):
         for env in containers.get("env", []):
             out[unquote(env.get("name", '""'))] = unquote(env.get("value", '""'))
     return out
@@ -105,7 +121,7 @@ def _env(r: Resource) -> dict[str, str]:
 
 def _env_vars(r: Resource) -> list[EnvVar]:
     out: list[EnvVar] = []
-    for containers in block(r.body, "template").get("containers", []):
+    for containers in _template(r).get("containers", []):
         for env in containers.get("env", []):
             name = unquote(env.get("name", '""'))
             if "value_source" in env:
@@ -144,7 +160,10 @@ def to_graph(resources: list[Resource], locals_: dict, repo: Path, config: Confi
     workers = [r for r in resources if r.type == WORKER]
     for r in workers:
         graph.add(_worker(r))
-    apps = services + workers
+    jobs = [r for r in resources if r.type == JOB]
+    for r in jobs:
+        graph.add(_job(r, resources))
+    apps = services + workers + jobs
     databases = {r.label for r in resources if r.type in (DATABASE, atlas.CLUSTER)}
     for r in resources:
         if r.type == DATABASE:
@@ -281,17 +300,24 @@ def render_env(name: str, value: str) -> str:
 # Every provider module exposes these same functions; edits.py stays cloud-neutral.
 
 def _app(doc, name: str) -> tuple[str, ...]:
-    """The app's resource: a Cloud Run service, or a worker pool."""
-    worker = ("resource", WORKER, name)
-    return worker if doc.has_block(worker) else ("resource", SERVICE, name)
+    """The app's resource: a Cloud Run service, a worker pool or a job."""
+    for rtype in (WORKER, JOB):
+        if doc.has_block(("resource", rtype, name)):
+            return ("resource", rtype, name)
+    return ("resource", SERVICE, name)
+
+
+def _app_template(doc, name: str) -> tuple[str, ...]:
+    app = _app(doc, name)
+    return app + (("template", "template") if app[1] == JOB else ("template",))
 
 
 def _containers(doc, name: str) -> tuple[str, ...]:
-    return _app(doc, name) + ("template", "containers")
+    return _app_template(doc, name) + ("containers",)
 
 
 def _app_type(resources: list[Resource], name: str) -> str:
-    return WORKER if any((r.type, r.label) == (WORKER, name) for r in resources) else SERVICE
+    return next((r.type for r in resources if r.label == name and r.type in (WORKER, JOB)), SERVICE)
 
 
 def _is_member(text: str, app: str) -> bool:
@@ -299,7 +325,9 @@ def _is_member(text: str, app: str) -> bool:
 
 
 def _member(resources: list[Resource], app: str) -> str:
-    return f'"serviceAccount:${{{_app_type(resources, app)}.{app}.template[0].service_account}}"'
+    rtype = _app_type(resources, app)
+    template = "template[0].template[0]" if rtype == JOB else "template[0]"
+    return f'"serviceAccount:${{{rtype}.{app}.{template}.service_account}}"'
 
 
 def patch_exposure(doc, name: str, exposure: str):
@@ -489,8 +517,8 @@ def patch_cache_size(doc, name: str, size: str):
 
 
 def patch_link_cache(doc, service: str, cache: str):
-    if not doc.has_block(_app(doc, service) + ("template", "vpc_access")):
-        doc = doc.append_child_block(_app(doc, service) + ("template",), _VPC_ACCESS)
+    if not doc.has_block(_app_template(doc, service) + ("vpc_access",)):
+        doc = doc.append_child_block(_app_template(doc, service), _VPC_ACCESS)
     url = f'"redis://${{{CACHE}.{cache}.host}}:${{{CACHE}.{cache}.port}}"'
     return doc.append_child_block(_containers(doc, service), render_env(url_env(cache), url))
 
@@ -690,3 +718,88 @@ resource "{WORKER}" "{name}" {{
 
 def patch_instances(doc, name: str, instances: int):
     return doc.set_attribute(("resource", WORKER, name, "scaling"), "manual_instance_count", str(int(instances)))
+
+
+# ---- jobs: a Cloud Run job, and a Cloud Scheduler job when it runs on a schedule ----------
+
+SCHEDULER = "google_cloud_scheduler_job"
+SERVICE_ACCOUNT = "google_service_account"
+JOB_IAM = "google_cloud_run_v2_job_iam_member"
+
+
+def _scheduler_account(name: str) -> str:
+    return f"{name[:24].rstrip('-')}-sched"  # 6 to 30 characters
+
+
+def render_schedule(name: str, schedule: str, region: str) -> str:
+    return f'''\
+# Runs the {name} job on a schedule (cron, UTC).
+resource "{SCHEDULER}" "{name}" {{
+  name     = "{name}"
+  region   = "{region}"
+  schedule = "{schedule}"
+
+  http_target {{
+    http_method = "POST"
+    uri         = "https://run.googleapis.com/v2/${{{JOB}.{name}.id}}:run"
+
+    oauth_token {{
+      service_account_email = {SERVICE_ACCOUNT}.{name}_scheduler.email
+    }}
+  }}
+}}
+
+resource "{SERVICE_ACCOUNT}" "{name}_scheduler" {{
+  account_id   = "{_scheduler_account(name)}"
+  display_name = "Starts the {name} job"
+}}
+
+resource "{JOB_IAM}" "{name}_scheduler" {{
+  name     = {JOB}.{name}.name
+  location = {JOB}.{name}.location
+  role     = "roles/run.invoker"
+  member   = "serviceAccount:${{{SERVICE_ACCOUNT}.{name}_scheduler.email}}"
+}}
+'''
+
+
+def render_job(name: str, schedule: str, region: str, image: str = PLACEHOLDER_IMAGE) -> str:
+    todo = (f"        # TODO: build services/{name} and push it, then use that image.\n"
+            if image == PLACEHOLDER_IMAGE else "")
+    job = f'''\
+# Job: runs to completion, then stops. Start it by hand, or on a schedule.
+resource "{JOB}" "{name}" {{
+  name     = "{name}"
+  location = "{region}"
+
+  template {{
+    template {{
+      containers {{
+{todo}        image = "{image}"
+      }}
+    }}
+  }}
+}}
+'''
+    return job + ("\n" + render_schedule(name, schedule, region) if schedule else "")
+
+
+def _schedule_blocks(name: str) -> list[tuple[str, ...]]:
+    return [("resource", SCHEDULER, name), ("resource", SERVICE_ACCOUNT, f"{name}_scheduler"),
+            ("resource", JOB_IAM, f"{name}_scheduler")]
+
+
+def patch_schedule(doc, name: str, schedule: str, region: str):
+    scheduled = doc.has_block(("resource", SCHEDULER, name))
+    if scheduled and schedule:
+        return doc.set_attribute(("resource", SCHEDULER, name), "schedule", f'"{schedule}"')
+    if scheduled:
+        for path in _schedule_blocks(name):
+            if doc.has_block(path):
+                doc = doc.remove_block(path)
+        return doc
+    return doc.append_block(render_schedule(name, schedule, region)) if schedule else doc
+
+
+def remove_job(doc, name: str):
+    return patch_schedule(doc, name, "", "").remove_block(("resource", JOB, name))

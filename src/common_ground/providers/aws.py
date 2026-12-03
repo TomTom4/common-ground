@@ -78,7 +78,8 @@ def to_graph(resources: list[Resource], locals_: dict[str, tuple[Any, str]], rep
     by_key = {(r.type, r.label): r for r in resources}
     services = [r for r in resources if r.type == SERVICE and not _is_worker(r)]
     workers = [r for r in resources if r.type == SERVICE and _is_worker(r)]
-    apps = services + workers
+    jobs = [r for r in resources if r.type == TASK and _is_job(r)]
+    apps = services + workers + jobs
     databases = {r.label for r in resources if r.type in (DATABASE, atlas.CLUSTER)}
 
     for r in services:
@@ -102,6 +103,9 @@ def to_graph(resources: list[Resource], locals_: dict[str, tuple[Any, str]], rep
         graph.add(Node.create(Kind.WORKER, r.label,
                               {"instances": int(r.body.get("desired_count", 0)),
                                "image": _image(by_key.get((TASK, r.label)))},
+                              [SourceRef(r.path, r.address)]))
+    for r in jobs:
+        graph.add(Node.create(Kind.JOB, r.label, {"schedule": _schedule_of(resources, r.label), "image": _image(r)},
                               [SourceRef(r.path, r.address)]))
 
     for r in resources:
@@ -720,3 +724,127 @@ def render_worker(name: str, instances: int, region: str, image: str = PLACEHOLD
 
 def patch_instances(doc, name: str, instances: int):
     return doc.set_attribute(("resource", SERVICE, name), "desired_count", str(int(instances)))
+
+
+# ---- jobs: an ECS task definition tagged as a job, run by EventBridge Scheduler -----------
+
+JOB = TASK
+JOB_TAG = '"common-ground" = "job"'
+SCHEDULE = "aws_scheduler_schedule"
+
+
+def _is_job(r: Resource) -> bool:
+    tags = json.dumps(r.body.get("tags", {}))
+    return "common-ground" in tags and "job" in tags
+
+
+def to_aws_cron(schedule: str) -> str:
+    """Unix cron (5 fields, weekday 0-6 from Sunday) -> EventBridge cron (6 fields, weekday 1-7, one of day/weekday is ?)."""
+    minute, hour, dom, month, dow = schedule.split()
+    if dow == "*":
+        dow = "?"
+    else:
+        dom = "?"
+        dow = re.sub(r"\d+", lambda m: str(int(m.group()) + 1), dow)
+    return f"cron({minute} {hour} {dom} {month} {dow} *)"
+
+
+def from_aws_cron(expression: str) -> str:
+    m = re.match(r"^cron\((.*)\)$", expression)
+    if not m:
+        return expression  # rate(...) or at(...): shown as written
+    minute, hour, dom, month, dow = m.group(1).split()[:5]
+    if dow != "?":
+        dow = re.sub(r"\d+", lambda d: str(int(d.group()) - 1), dow)
+    return " ".join("*" if f == "?" else f for f in (minute, hour, dom, month, dow))
+
+
+def _schedule_of(resources: list[Resource], name: str) -> str:
+    return next((from_aws_cron(unquote(r.body.get("schedule_expression", '""'))) for r in resources
+                 if r.type == SCHEDULE and f"{TASK}.{name}." in json.dumps(r.body)), "")
+
+
+def render_schedule(name: str, schedule: str, region: str) -> str:
+    return f'''\
+# Runs the {name} job on a schedule (cron, UTC).
+resource "{SCHEDULE}" "{name}" {{
+  name                = "{name}"
+  schedule_expression = "{to_aws_cron(schedule)}"
+
+  flexible_time_window {{
+    mode = "OFF"
+  }}
+
+  target {{
+    arn      = aws_ecs_cluster.main.arn
+    role_arn = {ROLE}.{name}_scheduler.arn
+
+    ecs_parameters {{
+      task_definition_arn = {TASK}.{name}.arn
+      launch_type         = "FARGATE"
+
+      network_configuration {{
+        subnets          = var.subnets
+        assign_public_ip = false
+      }}
+    }}
+  }}
+}}
+
+# What the scheduler may do: start this task, handing it its role.
+resource "{ROLE}" "{name}_scheduler" {{
+  name = "{name}-scheduler"
+  assume_role_policy = jsonencode({{
+    Version   = "2012-10-17"
+    Statement = [{{ Effect = "Allow", Action = "sts:AssumeRole", Principal = {{ Service = "scheduler.amazonaws.com" }} }}]
+  }})
+}}
+
+resource "{ROLE_POLICY}" "{name}_scheduler" {{
+  name = "{name}-scheduler"
+  role = {ROLE}.{name}_scheduler.id
+  policy = jsonencode({{
+    Version = "2012-10-17"
+    Statement = [
+      {{ Effect = "Allow", Action = "ecs:RunTask", Resource = {TASK}.{name}.arn }},
+      {{ Effect = "Allow", Action = "iam:PassRole", Resource = {ROLE}.{name}_task.arn }},
+    ]
+  }})
+}}
+'''
+
+
+def render_job(name: str, schedule: str, region: str, image: str = PLACEHOLDER_IMAGE) -> str:
+    service = render_service(name, "internal", 0, 1, region, image)
+    task = service[service.index(f'resource "{TASK}"'):service.index(f'resource "{SCALING}"')]
+    task = task.replace(
+        f'  task_role_arn            = {ROLE}.{name}_task.arn\n',
+        f'  task_role_arn            = {ROLE}.{name}_task.arn\n  tags                     = {{ {JOB_TAG} }}\n', 1)
+    locals_ = service[service.index("locals {"):]
+    job = f"# Job: runs to completion, then stops. Start it by hand, or on a schedule.\n{task}{locals_}"
+    return job + ("\n" + render_schedule(name, schedule, region) if schedule else "")
+
+
+def _schedule_blocks(name: str) -> list[tuple[str, ...]]:
+    return [("resource", SCHEDULE, name), ("resource", ROLE, f"{name}_scheduler"),
+            ("resource", ROLE_POLICY, f"{name}_scheduler")]
+
+
+def patch_schedule(doc, name: str, schedule: str, region: str):
+    scheduled = doc.has_block(("resource", SCHEDULE, name))
+    if scheduled and schedule:
+        return doc.set_attribute(("resource", SCHEDULE, name), "schedule_expression", f'"{to_aws_cron(schedule)}"')
+    if scheduled:
+        for path in _schedule_blocks(name):
+            if doc.has_block(path):
+                doc = doc.remove_block(path)
+        return doc
+    return doc.append_block(render_schedule(name, schedule, region)) if schedule else doc
+
+
+def remove_job(doc, name: str):
+    doc = patch_schedule(doc, name, "", "")
+    for rtype, label in ((TASK, name), (ROLE, f"{name}_task")):
+        if doc.has_block(("resource", rtype, label)):
+            doc = doc.remove_block(("resource", rtype, label))
+    return _remove_locals(doc, [env_local(name), secrets_local(name)])
