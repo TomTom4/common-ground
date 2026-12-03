@@ -22,7 +22,7 @@ export type LaidOut = { nodes: Node<ConceptData | ZoneData>[]; edges: Edge<Route
 
 /** Users reach = what is exposed to users: static sites, and public services (one column,
  *  sites on top). Internal services are apps. Exposure alone decides. Data (databases and
- *  caches) and third parties share the last column, as two panels: third parties under. */
+ *  caches, buckets) and third parties share the last column, as two panels: third parties under. */
 export function zoneOf(c: ConceptNode, _graph?: Graph): number {
   if (c.kind === "static_site") return 0;
   if (c.kind === "service") return c.props.exposure === "public" ? 0 : 1;
@@ -36,14 +36,14 @@ const partitionOf = (c: ConceptNode, graph: Graph) => Math.min(zoneOf(c, graph),
 const SPACER = { id: "spacer", width: CARD.width, height: ZONE_PAD.top + ZONE_PAD.bottom };
 
 // Sites first, so they sit on top of the public services in the users column.
-const ORDER: Record<ConceptNode["kind"], number> = { static_site: 0, service: 1, database: 2, cache: 3, third_party: 4 };
+const ORDER: Record<ConceptNode["kind"], number> = { static_site: 0, service: 1, database: 2, cache: 3, bucket: 4, third_party: 5 };
 
 const prefix = (id: string) => id.split(":")[1].toUpperCase().replaceAll("-", "_");
 
 /** What the link is made of in the code: the env var(s) carrying it. */
 export function edgeLabel(r: ConceptRelation): string {
-  if (r.kind === "link" && r.props.access) return `${prefix(r.target)}_DB_* · ${r.props.access}`;
   const env = ((r.props.env as string[]) ?? []).join(", ");
+  if (r.kind === "link" && r.props.access) return `${env || `${prefix(r.target)}_DB_*`} · ${r.props.access}`;
   return r.kind === "use" && r.props.secret ? `🔒 ${env}` : env;
 }
 

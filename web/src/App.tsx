@@ -73,6 +73,7 @@ export default function App() {
     const [s, t] = [kindOf(c.source), kindOf(c.target)];
     if (s === "service" && t === "database") return "link";
     if (s === "service" && t === "cache") return "cache";
+    if (s === "service" && t === "bucket") return "bucket";
     if ((s === "service" || s === "static_site") && t === "service" && c.source !== c.target) return "call";
     return null;
   };
@@ -82,6 +83,7 @@ export default function App() {
     if (kind === "link") canvasEdit.run({ op: "link", service: nodeOf(c.source)!.name, database: nodeOf(c.target)!.name, access: "rw" });
     if (kind === "call") canvasEdit.run({ op: "call", source: c.source, target: c.target });
     if (kind === "cache") canvasEdit.run({ op: "link_cache", service: nodeOf(c.source)!.name, cache: nodeOf(c.target)!.name });
+    if (kind === "bucket") canvasEdit.run({ op: "link_bucket", service: nodeOf(c.source)!.name, bucket: nodeOf(c.target)!.name, access: "rw" });
   };
   const closeAdd = useCallback(() => setAdding(false), []);
   const shownError = error ?? canvasEdit.error;
@@ -181,9 +183,10 @@ export default function App() {
         <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-service" />service</span>
         <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-database" />database</span>
         <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-cache" />cache</span>
+        <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-bucket" />bucket</span>
         <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-site" />static site</span>
         <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-ext" />third party</span>
-        <span className="ml-auto">Click to edit · drag from an app to an app or a database to connect</span>
+        <span className="ml-auto">Click to edit · drag from an app to what it calls or uses to connect</span>
       </footer>
     </div>
   );

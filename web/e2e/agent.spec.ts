@@ -15,9 +15,11 @@ test("ask in the UI, the agent polls, replies, and the UI shows it", async ({ pa
   // the agent starts listening: the UI sees it
   const poll = spawn("uv", cliArgs("poll", EDIT_GCP_REPO, "--timeout", "20"), { env });
   let out = "";
+  let err = "";
   poll.stdout.on("data", (d) => (out += d));
+  poll.stderr.on("data", (d) => (err += d));
   const polled = new Promise<number>((done) => poll.on("close", done));
-  await expect(drawer.getByText("Agent listening")).toBeVisible({ timeout: 15_000 });
+  await expect(drawer.getByText("Agent listening"), `poll said: ${out}${err}`).toBeVisible({ timeout: 15_000 });
 
   await page.locator(".react-flow__node").filter({ hasText: /^orders/ }).click();
   await drawer.getByLabel("Ask an agent").fill("add a redis cache for orders");

@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-const EXTRA = resolve("test-results/e2e-gcp/infra/extra.tf");
+const EXTRA = resolve(".e2e/e2e-gcp/infra/extra.tf");
 
 test.afterEach(() => rmSync(EXTRA, { force: true }));
 

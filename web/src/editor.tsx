@@ -134,11 +134,12 @@ function ReadOnly({ label: text, value }: { label: string; value: string }) {
 
 // --- add dialog -------------------------------------------------------------
 
-type Kind = "service" | "database" | "static_site" | "cache";
+type Kind = "service" | "database" | "static_site" | "cache" | "bucket";
 const KINDS: { kind: Kind; label: string }[] = [
   { kind: "service", label: "Service" },
   { kind: "database", label: "Database" },
   { kind: "cache", label: "Cache" },
+  { kind: "bucket", label: "Bucket" },
   { kind: "static_site", label: "Static site" },
 ];
 export const SITE_FRAMEWORKS = ["vanilla", "react", "vue"];
@@ -172,7 +173,9 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
           ? engine === "nosql" ? { op: "add_database", name, engine } : { op: "add_database", name, engine, size }
           : kind === "cache"
             ? { op: "add_cache", name, size }
-            : { op: "add_static_site", name, framework: siteFramework };
+            : kind === "bucket"
+              ? { op: "add_bucket", name }
+              : { op: "add_static_site", name, framework: siteFramework };
     if (await run(edit)) onClose();
   };
 
@@ -214,7 +217,7 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
               autoFocus
               className={control}
               value={name}
-              placeholder={`ex: ${{ service: "orders", database: "main", static_site: "web", cache: "sessions" }[kind]}`}
+              placeholder={`ex: ${{ service: "orders", database: "main", static_site: "web", cache: "sessions", bucket: "uploads" }[kind]}`}
               onChange={(e) => setName(e.target.value)}
             />
           )}
@@ -279,6 +282,7 @@ const SETTABLE: Record<ConceptNode["kind"], string[]> = {
   static_site: [],
   third_party: [],
   cache: ["size"],
+  bucket: [],
 };
 
 // A NoSQL database is serverless: it has no size to set.
@@ -290,6 +294,7 @@ const KIND_NAME: Record<ConceptNode["kind"], string> = {
   static_site: "static site",
   third_party: "third party",
   cache: "cache",
+  bucket: "bucket",
 };
 
 type Run = (e: Edit) => Promise<boolean>;
@@ -374,9 +379,10 @@ export function ConceptPanel({ concept, graph, placeholderImage, onClose, onDone
 
       {(kind === "service" || kind === "static_site") && <Calls source={concept} graph={graph} run={run} busy={busy} />}
       {kind === "service" && <Links service={concept} graph={graph} run={run} busy={busy} />}
+      {kind === "service" && <Links service={concept} graph={graph} run={run} busy={busy} target="bucket" />}
       {kind === "service" && <Caches service={concept} graph={graph} run={run} busy={busy} />}
       {kind === "service" && <ThirdParties service={concept} graph={graph} run={run} busy={busy} />}
-      {(kind === "third_party" || kind === "cache") && <UsedBy concept={concept} graph={graph} />}
+      {(kind === "third_party" || kind === "cache" || kind === "bucket") && <UsedBy concept={concept} graph={graph} />}
 
       <ErrorNote error={error} />
 
@@ -563,28 +569,45 @@ function SourceRefs({ concept }: { concept: ConceptNode }) {
   );
 }
 
-function Links({ service, graph, run, busy }: { service: ConceptNode; graph: Graph; run: (e: Edit) => Promise<boolean>; busy: boolean }) {
-  const linked = graph.relations.filter((r) => r.kind === "link" && r.source === service.id && r.target.startsWith("database:"));
+// What differs between linking a database and a bucket: both carry an access, ro or rw.
+const LINKABLE = {
+  database: {
+    heading: "Databases", one: "database", placeholder: "Database…", dot: "bg-database", newAccess: "New link access", linkLabel: undefined,
+    link: (service: string, target: string, access: string): Edit => ({ op: "link", service, database: target, access }),
+    unlink: (service: string, target: string): Edit => ({ op: "unlink", service, database: target }),
+  },
+  bucket: {
+    heading: "Buckets", one: "bucket", placeholder: "Bucket…", dot: "bg-bucket", newAccess: "New bucket access", linkLabel: "Link bucket",
+    link: (service: string, target: string, access: string): Edit => ({ op: "link_bucket", service, bucket: target, access }),
+    unlink: (service: string, target: string): Edit => ({ op: "unlink_bucket", service, bucket: target }),
+  },
+};
+
+function Links({ service, graph, run, busy, target: kind = "database" }: {
+  service: ConceptNode; graph: Graph; run: (e: Edit) => Promise<boolean>; busy: boolean; target?: keyof typeof LINKABLE;
+}) {
+  const t = LINKABLE[kind];
+  const linked = graph.relations.filter((r) => r.kind === "link" && r.source === service.id && r.target.startsWith(`${kind}:`));
   const name = (id: string) => graph.nodes.find((n) => n.id === id)?.name ?? id;
-  const free = graph.nodes.filter((n) => n.kind === "database" && !linked.some((r) => r.target === n.id));
+  const free = graph.nodes.filter((n) => n.kind === kind && !linked.some((r) => r.target === n.id));
   const [target, setTarget] = useState("");
   const [access, setAccess] = useState("rw");
 
   return (
     <section className="flex flex-col gap-3">
-      <Heading>Databases</Heading>
-      <ul aria-label="Databases" className="flex flex-col gap-2">
-        {linked.length === 0 && <li className="text-sm text-muted-foreground">No database yet</li>}
+      <Heading>{t.heading}</Heading>
+      <ul aria-label={t.heading} className="flex flex-col gap-2">
+        {linked.length === 0 && <li className="text-sm text-muted-foreground">No {t.one} yet</li>}
         {linked.map((r) => (
           <li key={r.target} className="flex items-center gap-2">
-            <span className="size-2 rounded-full bg-database" />
+            <span className={cn("size-2 rounded-full", t.dot)} />
             <span className="flex-1 text-sm">{name(r.target)}</span>
             <select
               aria-label={`Access to ${name(r.target)}`}
               className={cn(control, "h-8 w-20")}
               value={String(r.props.access)}
               disabled={busy}
-              onChange={(e) => run({ op: "link", service: service.name, database: name(r.target), access: e.target.value })}
+              onChange={(e) => run(t.link(service.name, name(r.target), e.target.value))}
             >
               {ACCESS.map((a) => (
                 <option key={a}>{a}</option>
@@ -595,7 +618,7 @@ function Links({ service, graph, run, busy }: { service: ConceptNode; graph: Gra
               size="icon"
               aria-label={`Unlink ${name(r.target)}`}
               disabled={busy}
-              onClick={() => run({ op: "unlink", service: service.name, database: name(r.target) })}
+              onClick={() => run(t.unlink(service.name, name(r.target)))}
             >
               <X />
             </Button>
@@ -605,15 +628,15 @@ function Links({ service, graph, run, busy }: { service: ConceptNode; graph: Gra
 
       {free.length > 0 && (
         <div className="flex items-center gap-2">
-          <select aria-label="Link a database" className={cn(control, "h-8 flex-1")} value={target} onChange={(e) => setTarget(e.target.value)}>
-            <option value="">Database…</option>
+          <select aria-label={`Link a ${t.one}`} className={cn(control, "h-8 flex-1")} value={target} onChange={(e) => setTarget(e.target.value)}>
+            <option value="">{t.placeholder}</option>
             {free.map((n) => (
               <option key={n.id} value={n.name}>
                 {n.name}
               </option>
             ))}
           </select>
-          <select aria-label="New link access" className={cn(control, "h-8 w-20")} value={access} onChange={(e) => setAccess(e.target.value)}>
+          <select aria-label={t.newAccess} className={cn(control, "h-8 w-20")} value={access} onChange={(e) => setAccess(e.target.value)}>
             {ACCESS.map((a) => (
               <option key={a}>{a}</option>
             ))}
@@ -621,9 +644,10 @@ function Links({ service, graph, run, busy }: { service: ConceptNode; graph: Gra
           <Button
             size="sm"
             variant="outline"
+            aria-label={t.linkLabel}
             disabled={busy || !target}
             onClick={async () => {
-              if (await run({ op: "link", service: service.name, database: target, access })) setTarget("");
+              if (await run(t.link(service.name, target, access))) setTarget("");
             }}
           >
             Link

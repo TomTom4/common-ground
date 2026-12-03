@@ -32,6 +32,8 @@ export function subtitle(c: ConceptNode): string {
       return "Third party · not managed";
     case "cache":
       return `${label(c.props.engine)} · ${c.props.size}`;
+    case "bucket":
+      return "Bucket · private";
   }
 }
 
@@ -41,6 +43,7 @@ const KIND_STYLE: Record<ConceptNode["kind"], { card: string; dot: string }> = {
   static_site: { card: "rounded-md border-site/70", dot: "bg-site" },
   third_party: { card: "rounded-md border-dashed border-ext", dot: "bg-ext" },
   cache: { card: "rounded-md border-cache/60", dot: "bg-cache" },
+  bucket: { card: "rounded-md border-bucket/60", dot: "bg-bucket" },
 };
 
 export const dotClass = (kind: ConceptNode["kind"]) => KIND_STYLE[kind].dot;

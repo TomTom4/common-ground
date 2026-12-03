@@ -110,6 +110,23 @@ test.describe("from an empty repo", () => {
     expect(tf).toContain("SESSIONS_URL");
     expect(tf).toContain("vpc_access {");
   });
+  test("add a bucket, then drag from a service to it: bucket name and IAM grant", async ({ page }) => {
+    await page.goto(EDIT_EMPTY_URL);
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "New concept" });
+    await dialog.getByText("Bucket", { exact: true }).click();
+    await dialog.getByLabel("Name").fill("uploads");
+    await dialog.getByRole("button", { name: "Create" }).click();
+    await expect(card(page, "uploads")).toContainText("Bucket · private");
+
+    await dragLink(page, "api", "uploads");
+    await expect(page.locator(".edge-label").filter({ hasText: "UPLOADS_BUCKET · rw" })).toHaveCount(1);
+    const tf = terraform(EDIT_EMPTY_REPO);
+    expect(tf).toContain('resource "google_storage_bucket" "uploads"');
+    expect(tf).toContain('resource "google_storage_bucket_iam_member" "api_uploads"');
+    expect(tf).toContain("roles/storage.objectUser");
+  });
+
 
   test("use a third party from the service panel: env var from a vault secret", async ({ page }) => {
     await page.goto(EDIT_EMPTY_URL);

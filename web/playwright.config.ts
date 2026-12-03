@@ -1,17 +1,19 @@
 import { defineConfig } from "@playwright/test";
 
-const EMPTY = { port: 4399, repo: "test-results/e2e-repo" };
-const GCP = { port: 4400, repo: "test-results/e2e-gcp" };
+// Repos and running-editor records live outside Playwright's output folder (test-results/):
+// Playwright wipes that folder at startup, racing the web servers writing into it.
+const EMPTY = { port: 4399, repo: ".e2e/e2e-repo" };
+const GCP = { port: 4400, repo: ".e2e/e2e-gcp" };
 // Edited by editing.spec.ts: kept apart so the read-only specs never see its changes.
-const EDIT_EMPTY = { port: 4401, repo: "test-results/e2e-edit-empty" };
-const EDIT_GCP = { port: 4402, repo: "test-results/e2e-edit-gcp" };
+const EDIT_EMPTY = { port: 4401, repo: ".e2e/e2e-edit-empty" };
+const EDIT_GCP = { port: 4402, repo: ".e2e/e2e-edit-gcp" };
 
 const emptyRepo = (repo: string) =>
   `rm -rf ${repo} && mkdir -p ${repo} && printf 'provider = "gcp"\\n' > ${repo}/common-ground.toml`;
 const gcpRepo = (repo: string) => `rm -rf ${repo} && cp -R ../tests/fixtures/gcp_basic ${repo}`;
 
 // Running-editor records go here, not in the user's cache; e2e tests run `poll` with the same folder.
-export const STATE_DIR = "test-results/state";
+export const STATE_DIR = ".e2e/state";
 const serve = (port: number, repo: string) =>
   `COMMON_GROUND_STATE_DIR=${STATE_DIR} uv run --project .. common-ground open ${repo} --no-browser --port ${port}`;
 

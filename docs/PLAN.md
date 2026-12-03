@@ -95,7 +95,7 @@ Each one is read from and written to Terraform on GCP and AWS, linked to apps by
 |---|---|---|---|---|---|
 | 1 | ✅ **Cache** (Redis) | data | Memorystore (`google_redis_instance`) | ElastiCache (`aws_elasticache_cluster`) | `<NAME>_URL` |
 | 1 | ✅ **NoSQL database**: a database with engine `nosql`, serverless, no size | data | Firestore (`google_firestore_database`) | DynamoDB (`aws_dynamodb_table`, `pk`/`sk` keys, on demand) | `<NAME>_DB_*`, rw/ro |
-| 1 | **Bucket** (files, uploads) | data | GCS | S3 | `<NAME>_BUCKET` + IAM read or read-write |
+| 1 | ✅ **Bucket** (files, uploads), private | data | GCS (`google_storage_bucket`, public access prevented) + `google_storage_bucket_iam_member` on the app's service account | S3 (`aws_s3_bucket` + public access block) + `aws_iam_role_policy` on the app's task role (new services get one) | `<NAME>_BUCKET` + IAM grant, ro/rw |
 | 2 | **Queue** (one consumer per message) | data | Cloud Tasks / Pub/Sub pull | SQS; Amazon MQ for RabbitMQ | `<NAME>_QUEUE_URL` |
 | 2 | **Worker** (long-running consumer, no URL) | apps | Cloud Run worker pool / service | ECS service, no load balancer | reads a queue |
 | 2 | **Job** (run to completion, on demand or cron) | apps | Cloud Run Jobs + Cloud Scheduler | ECS task + EventBridge Scheduler | |
@@ -107,6 +107,7 @@ Each one is read from and written to Terraform on GCP and AWS, linked to apps by
 - Canvas: the last column holds two panels, **Data** on top (databases, caches, and the data concepts above), **Third parties** under it.
 - Model the **role**, not the product: Redis can back a Cache or a Queue.
 - Known gap: no IAM yet for apps to reach Firestore / DynamoDB (nor Cloud SQL); the link is the env vars only.
+- Known gaps: a hand-written AWS task without `task_role_arn` can't get a bucket (`UNSUPPORTED_LAYOUT`); e2e runs are flaky about 1 in 4 (a drag, the agent loop or a card that stays hidden), a rerun passes; cause not found yet.
 - RabbitMQ: managed on AWS (Amazon MQ) only; on GCP it is a self-hosted service or a third party (CloudAMQP).
 - Kafka later: heavier, and Pub/Sub covers most apps.
 - With a gateway, the "public = users reach" rule needs revisiting: the gateway is the public part, the services behind it can be internal.

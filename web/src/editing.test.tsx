@@ -430,3 +430,55 @@ test("a service lists its caches; stop using one, link another", async () => {
   // a cache is not a database
   expect(within(within(panel).getByRole("list", { name: "Databases" })).queryByText("sessions")).not.toBeInTheDocument();
 });
+
+// --- bucket ---------------------------------------------------------------------
+
+const BUCKETS = {
+  level: 1,
+  nodes: [
+    { id: "bucket:uploads", kind: "bucket", name: "uploads", props: {}, source_refs: [] },
+    { id: "bucket:exports", kind: "bucket", name: "exports", props: {}, source_refs: [] },
+    { id: "service:orders", kind: "service", name: "orders", props: { framework: "fastapi", exposure: "public", min_instances: 1, max_instances: 3, image: "x/o:1" }, source_refs: [] },
+  ],
+  relations: [{ kind: "link", source: "service:orders", target: "bucket:uploads", props: { access: "ro", env: ["UPLOADS_BUCKET"] } }],
+};
+
+async function openBuckets(name: string) {
+  graph = BUCKETS;
+  render(<App />);
+  const u = user();
+  await u.click(await screen.findByText(name));
+  return { u, panel: screen.getByRole("complementary", { name: `Edit ${name}` }) };
+}
+
+test("add a bucket: just a name", async () => {
+  render(<App />);
+  const { u, dialog } = await openAddDialog();
+  await u.click(within(dialog).getByRole("radio", { name: "Bucket" }));
+  await u.type(within(dialog).getByLabelText("Name"), "uploads");
+  await u.click(within(dialog).getByRole("button", { name: "Create" }));
+  expect(edits).toEqual([{ op: "add_bucket", name: "uploads" }]);
+});
+
+test("a bucket card says it is private; its panel lists who uses it", async () => {
+  const { panel } = await openBuckets("uploads");
+  expect(screen.getAllByText("Bucket · private").length).toBe(2);
+  expect(within(within(panel).getByRole("list", { name: "Used by" })).getByText("orders")).toBeInTheDocument();
+  expect(within(panel).queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
+});
+
+test("a service lists its buckets: change access, unlink, link another", async () => {
+  const { u, panel } = await openBuckets("orders");
+  const buckets = within(panel).getByRole("list", { name: "Buckets" });
+  await u.selectOptions(within(buckets).getByLabelText("Access to uploads"), "rw");
+  await u.click(within(buckets).getByRole("button", { name: "Unlink uploads" }));
+  await u.selectOptions(within(panel).getByLabelText("Link a bucket"), "exports");
+  await u.selectOptions(within(panel).getByLabelText("New bucket access"), "ro");
+  await u.click(within(panel).getByRole("button", { name: "Link bucket" }));
+  expect(edits).toEqual([
+    { op: "link_bucket", service: "orders", bucket: "uploads", access: "rw" },
+    { op: "unlink_bucket", service: "orders", bucket: "uploads" },
+    { op: "link_bucket", service: "orders", bucket: "exports", access: "ro" },
+  ]);
+  expect(within(within(panel).getByRole("list", { name: "Databases" })).queryByText("uploads")).not.toBeInTheDocument();
+});
