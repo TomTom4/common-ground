@@ -68,6 +68,12 @@ def _refs(text: str, rtype: str) -> list[str]:
     return re.findall(rf"{re.escape(rtype)}\.([\w-]+)", text)
 
 
+def app_id(graph: ConceptGraph, name: str) -> str:
+    """An app is a service or a worker; their names are unique across both."""
+    worker = f"{Kind.WORKER}:{name}"
+    return worker if graph.has(worker) else f"{Kind.SERVICE}:{name}"
+
+
 def add_app_relations(
     graph: ConceptGraph,
     envs_by_service: dict[str, list[EnvVar]],
@@ -91,7 +97,7 @@ def add_app_relations(
 
     uses: dict[tuple[str, str], list[EnvVar]] = defaultdict(list)
     for service, envs in envs_by_service.items():
-        sid = f"service:{service}"
+        sid = app_id(graph, service)
         add_calls(sid, [(e.name, e.value) for e in envs if e.secret is None])
         for e in envs:
             if e.name.startswith(db_prefixes) or _refs(e.value, service_type) or "${" in e.value:
@@ -141,7 +147,7 @@ def add_cache_links(graph: ConceptGraph, envs_by_service: dict[str, list[EnvVar]
                 if cache in caches:
                     found[cache].add(e.name)
         for cache, names in sorted(found.items()):
-            graph.link(Relation(RelationKind.LINK, f"service:{service}", f"cache:{cache}", {"env": sorted(names)}))
+            graph.link(Relation(RelationKind.LINK, app_id(graph, service), f"cache:{cache}", {"env": sorted(names)}))
 
 
 def bucket_env(bucket: str) -> str:
@@ -163,7 +169,7 @@ def add_bucket_links(graph: ConceptGraph, envs_by_service: dict[str, list[EnvVar
     """An env var naming a bucket links the app to it. `access(service, bucket)` reads its IAM grant."""
     for service, envs in envs_by_service.items():
         for bucket, names in env_refs(envs, bucket_type, buckets).items():
-            graph.link(Relation(RelationKind.LINK, f"service:{service}", f"bucket:{bucket}",
+            graph.link(Relation(RelationKind.LINK, app_id(graph, service), f"bucket:{bucket}",
                                 {"access": access(service, bucket), "env": names}))
 
 
@@ -174,4 +180,4 @@ def add_queue_links(graph: ConceptGraph, links: dict[str, dict[str, tuple[str, l
     """links: service -> queue -> (mode, env names)."""
     for service, queues in links.items():
         for queue, (mode, names) in sorted(queues.items()):
-            graph.link(Relation(RelationKind.LINK, f"service:{service}", f"queue:{queue}", {"mode": mode, "env": names}))
+            graph.link(Relation(RelationKind.LINK, app_id(graph, service), f"queue:{queue}", {"mode": mode, "env": names}))

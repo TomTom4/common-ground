@@ -15,7 +15,7 @@ from typing import Any
 from common_ground.concepts import ConceptGraph, Kind, Node, Relation, RelationKind, SourceRef
 from common_ground.config import Config
 from common_ground.providers import atlas
-from common_ground.providers.common import (EnvVar, add_app_relations, add_bucket_links, add_cache_links, add_queue_links,
+from common_ground.providers.common import (EnvVar, add_app_relations, app_id, add_bucket_links, add_cache_links, add_queue_links,
                                             bucket_env, env_prefix, env_refs,
                                             config_keys, secret_env,
                                             secret_label, site_config_local, url_env)
@@ -76,7 +76,9 @@ def _size(instance_class: str) -> str:
 def to_graph(resources: list[Resource], locals_: dict[str, tuple[Any, str]], repo: Path, config: Config) -> ConceptGraph:
     graph = ConceptGraph()
     by_key = {(r.type, r.label): r for r in resources}
-    services = [r for r in resources if r.type == SERVICE]
+    services = [r for r in resources if r.type == SERVICE and not _is_worker(r)]
+    workers = [r for r in resources if r.type == SERVICE and _is_worker(r)]
+    apps = services + workers
     databases = {r.label for r in resources if r.type in (DATABASE, atlas.CLUSTER)}
 
     for r in services:
@@ -96,6 +98,11 @@ def to_graph(resources: list[Resource], locals_: dict[str, tuple[Any, str]], rep
             },
             [SourceRef(r.path, r.address)],
         ))
+    for r in workers:
+        graph.add(Node.create(Kind.WORKER, r.label,
+                              {"instances": int(r.body.get("desired_count", 0)),
+                               "image": _image(by_key.get((TASK, r.label)))},
+                              [SourceRef(r.path, r.address)]))
 
     for r in resources:
         if r.type == DATABASE:
@@ -106,7 +113,7 @@ def to_graph(resources: list[Resource], locals_: dict[str, tuple[Any, str]], rep
     for node in atlas.nodes(resources):
         graph.add(node)
 
-    for r in services:
+    for r in apps:
         env = locals_.get(env_local(r.label), ({}, ""))[0]
         env = env if isinstance(env, dict) else {}
         parts = [r.body, env]
@@ -115,11 +122,11 @@ def to_graph(resources: list[Resource], locals_: dict[str, tuple[Any, str]], rep
         refs = set(re.findall(rf"(?:{DATABASE}|{atlas.CLUSTER})\.([\w-]+)", json.dumps(parts)))
         for name in sorted(refs & databases):
             access = unquote(env.get(access_env(name), '"rw"'))
-            graph.link(Relation(RelationKind.LINK, f"service:{r.label}", f"database:{name}", {"access": access}))
+            graph.link(Relation(RelationKind.LINK, app_id(graph, r.label), f"database:{name}", {"access": access}))
 
     configs = _add_sites(graph, resources, locals_, repo, config)
     secrets = {r.label: SourceRef(r.path, r.address) for r in resources if r.type == SECRET}
-    envs = {r.label: _env_vars(r.label, by_key.get((TASK, r.label)), locals_) for r in services}
+    envs = {r.label: _env_vars(r.label, by_key.get((TASK, r.label)), locals_) for r in apps}
     caches = {r.label: r for r in resources if r.type == CACHE}
     for label, r in caches.items():
         graph.add(Node.create(Kind.CACHE, label,
@@ -130,6 +137,16 @@ def to_graph(resources: list[Resource], locals_: dict[str, tuple[Any, str]], rep
     _add_queues(graph, resources, envs)
     add_app_relations(graph, envs, configs, SERVICE, secrets)
     return graph
+
+
+# A worker is an ECS service Common Ground tags as one: nothing else tells it from a service.
+WORKER = SERVICE  # same resource type as a service; the tag tells them apart
+WORKER_TAG = '"common-ground" = "worker"'
+
+
+def _is_worker(r: Resource) -> bool:
+    tags = json.dumps(r.body.get("tags", {}))
+    return "common-ground" in tags and "worker" in tags
 
 
 _IMAGE = r'(\bimage\s*=\s*)"([^"]*)"'
@@ -685,3 +702,21 @@ def patch_unlink_queue(doc, service: str, queue: str):
 
 def remove_queue(doc, name: str):
     return doc.remove_block(("resource", QUEUE, name))
+
+
+# ---- workers: an ECS service with no public IP, tagged as a worker ------------------
+
+def render_worker(name: str, instances: int, region: str, image: str = PLACEHOLDER_IMAGE) -> str:
+    service = render_service(name, "internal", instances, instances, region, image)
+    # a fixed number of tasks, no autoscaling target
+    start = service.index(f'resource "{SCALING}"')
+    end = service.index("}\n", start) + 2
+    service = service[:start] + service[end:].lstrip("\n")
+    return service.replace(
+        f'  launch_type     = "FARGATE"\n',
+        f'  launch_type     = "FARGATE"\n  desired_count   = {instances}\n  tags            = {{ {WORKER_TAG} }}\n', 1,
+    ).replace(f'resource "{SERVICE}" "{name}" {{', f'# Worker: runs all the time, has no URL.\nresource "{SERVICE}" "{name}" {{', 1)
+
+
+def patch_instances(doc, name: str, instances: int):
+    return doc.set_attribute(("resource", SERVICE, name), "desired_count", str(int(instances)))

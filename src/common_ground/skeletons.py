@@ -102,6 +102,33 @@ application = get_wsgi_application()
     }
 
 
+def worker(name: str) -> dict[str, str]:
+    """A long-running loop with no web server: reads its queue (see the env vars it gets)."""
+    return {
+        "pyproject.toml": _pyproject(name, []),
+        "Dockerfile": _dockerfile("uv run python worker.py"),
+        "worker.py": f'''\
+"""{name}: a worker. It runs all the time and has no URL."""
+
+import time
+
+
+def handle(message: bytes) -> None:
+    print("got", message)
+
+
+def main() -> None:
+    while True:
+        # TODO: receive from your queue (its env vars are on this worker), then call handle().
+        time.sleep(5)
+
+
+if __name__ == "__main__":
+    main()
+''',
+    }
+
+
 def render(framework: str, service: str) -> dict[str, str]:
     return {"fastapi": fastapi, "django": django}[framework](service)
 

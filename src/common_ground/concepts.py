@@ -20,6 +20,7 @@ class Kind(StrEnum):
     THIRD_PARTY = "third_party"  # outside service we call but don't run (Stripe, ...)
     CACHE = "cache"  # in-memory key-value store (Redis)
     BUCKET = "bucket"  # private object storage: files, uploads
+    WORKER = "worker"  # long-running app with no URL: consumes a queue
     QUEUE = "queue"  # messages, each handled by one consumer (Pub/Sub, SQS)
 
 
@@ -31,6 +32,7 @@ _LEVEL: dict[Kind, int] = {
     Kind.CACHE: 1,
     Kind.BUCKET: 1,
     Kind.QUEUE: 1,
+    Kind.WORKER: 1,
 }
 
 
@@ -129,6 +131,9 @@ class ConceptGraph:
             return self._nodes[node_id]
         except KeyError:
             raise UnknownNode(node_id) from None
+
+    def has(self, node_id: str) -> bool:
+        return node_id in self._nodes
 
     def nodes_at(self, level: int) -> list[Node]:
         return sorted((n for n in self._nodes.values() if n.level == level), key=lambda n: n.id)

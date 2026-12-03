@@ -9,7 +9,7 @@ from pathlib import Path
 from common_ground.concepts import ConceptGraph, Kind, Node, Relation, RelationKind, SourceRef
 from common_ground.config import Config
 from common_ground.providers import atlas
-from common_ground.providers.common import (EnvVar, add_app_relations, add_bucket_links, add_cache_links, add_queue_links,
+from common_ground.providers.common import (EnvVar, add_app_relations, app_id, add_bucket_links, add_cache_links, add_queue_links,
                                             bucket_env, env_prefix, env_refs,
                                             config_keys, secret_env,
                                             secret_label, site_config_local, url_env)
@@ -17,6 +17,8 @@ from common_ground.stack import detect_framework, detect_site_framework, detect_
 from common_ground.terraform import Resource, block, unquote
 
 SERVICE = "google_cloud_run_v2_service"
+WORKER = "google_cloud_run_v2_worker_pool"
+APP_TYPES = (SERVICE, WORKER)
 DATABASE = "google_sql_database_instance"
 BUCKET = "google_storage_bucket"
 OBJECT = "google_storage_bucket_object"
@@ -43,6 +45,15 @@ def _service(r: Resource, repo: Path, config: Config) -> Node:
             "ui": detect_ui(repo / config.paths.services / r.label),
             "image": unquote(block(r.body, "template", "containers").get("image", '""')),
         },
+        [SourceRef(r.path, r.address)],
+    )
+
+
+def _worker(r: Resource) -> Node:
+    return Node.create(
+        Kind.WORKER, r.label,
+        {"instances": int(block(r.body, "scaling").get("manual_instance_count", 1)),
+         "image": unquote(block(r.body, "template", "containers").get("image", '""'))},
         [SourceRef(r.path, r.address)],
     )
 
@@ -130,17 +141,21 @@ def to_graph(resources: list[Resource], locals_: dict, repo: Path, config: Confi
     services = [r for r in resources if r.type == SERVICE]
     for r in services:
         graph.add(_service(r, repo, config))
+    workers = [r for r in resources if r.type == WORKER]
+    for r in workers:
+        graph.add(_worker(r))
+    apps = services + workers
     databases = {r.label for r in resources if r.type in (DATABASE, atlas.CLUSTER)}
     for r in resources:
         if r.type == DATABASE:
             graph.add(_database(r))
     for node in atlas.nodes(resources):
         graph.add(node)
-    for r in services:
+    for r in apps:
         for name in sorted(_referenced_databases(r) & databases):
             access = _env(r).get(access_env(name), "rw")
-            graph.link(Relation(RelationKind.LINK, f"service:{r.label}", f"database:{name}", {"access": access}))
-    envs = {r.label: _env_vars(r) for r in services}
+            graph.link(Relation(RelationKind.LINK, app_id(graph, r.label), f"database:{name}", {"access": access}))
+    envs = {r.label: _env_vars(r) for r in apps}
     _add_caches(graph, resources, envs)
     _add_buckets(graph, resources, envs)
     _add_queues(graph, resources, envs)
@@ -265,27 +280,41 @@ def render_env(name: str, value: str) -> str:
 # ---- patching (edits on existing code) ------------------------------------
 # Every provider module exposes these same functions; edits.py stays cloud-neutral.
 
-def _svc(name: str) -> tuple[str, ...]:
-    return ("resource", SERVICE, name)
+def _app(doc, name: str) -> tuple[str, ...]:
+    """The app's resource: a Cloud Run service, or a worker pool."""
+    worker = ("resource", WORKER, name)
+    return worker if doc.has_block(worker) else ("resource", SERVICE, name)
 
 
-def _containers(name: str) -> tuple[str, ...]:
-    return _svc(name) + ("template", "containers")
+def _containers(doc, name: str) -> tuple[str, ...]:
+    return _app(doc, name) + ("template", "containers")
+
+
+def _app_type(resources: list[Resource], name: str) -> str:
+    return WORKER if any((r.type, r.label) == (WORKER, name) for r in resources) else SERVICE
+
+
+def _is_member(text: str, app: str) -> bool:
+    return any(f"{t}.{app}." in text for t in APP_TYPES)
+
+
+def _member(resources: list[Resource], app: str) -> str:
+    return f'"serviceAccount:${{{_app_type(resources, app)}.{app}.template[0].service_account}}"'
 
 
 def patch_exposure(doc, name: str, exposure: str):
-    return doc.set_attribute(_svc(name), "ingress", f'"{INGRESS[exposure]}"')
+    return doc.set_attribute(_app(doc, name), "ingress", f'"{INGRESS[exposure]}"')
 
 
 def patch_scaling(doc, name: str, min_instances: int | None, max_instances: int | None):
     for attr, value in (("min_instance_count", min_instances), ("max_instance_count", max_instances)):
         if value is not None:
-            doc = doc.set_attribute(_svc(name) + ("template", "scaling"), attr, str(int(value)))
+            doc = doc.set_attribute(_app(doc, name) + ("template", "scaling"), attr, str(int(value)))
     return doc
 
 
 def patch_image(doc, name: str, image: str):
-    return doc.set_attribute(_containers(name), "image", f'"{image}"')
+    return doc.set_attribute(_containers(doc, name), "image", f'"{image}"')
 
 
 def patch_size(doc, name: str, size: str):
@@ -295,21 +324,21 @@ def patch_size(doc, name: str, size: str):
 def patch_link(doc, service: str, database: str, access: str, linked: bool, engine: str = "postgres"):
     if not linked:
         ref = atlas.connection_ref(database) if engine == "mongodb" else f"{DATABASE}.{database}.connection_name"
-        doc = doc.append_child_block(_containers(service), render_env(connection_env(database), ref))
-    elif doc.has_block(_containers(service)):
-        doc = doc.remove_child_blocks(_containers(service), "env", lambda t: f'"{access_env(database)}"' in t)
-    return doc.append_child_block(_containers(service), render_env(access_env(database), f'"{access}"'))
+        doc = doc.append_child_block(_containers(doc, service), render_env(connection_env(database), ref))
+    elif doc.has_block(_containers(doc, service)):
+        doc = doc.remove_child_blocks(_containers(doc, service), "env", lambda t: f'"{access_env(database)}"' in t)
+    return doc.append_child_block(_containers(doc, service), render_env(access_env(database), f'"{access}"'))
 
 
 def patch_unlink(doc, service: str, database: str):
-    if not doc.has_block(_containers(service)):
+    if not doc.has_block(_containers(doc, service)):
         return doc
     refs, name = (f"{DATABASE}.{database}.", f"{atlas.CLUSTER}.{database}."), f'"{access_env(database)}"'
-    return doc.remove_child_blocks(_containers(service), "env", lambda t: any(r in t for r in refs) or name in t)
+    return doc.remove_child_blocks(_containers(doc, service), "env", lambda t: any(r in t for r in refs) or name in t)
 
 
 def remove_service(doc, name: str):
-    return doc.remove_block(_svc(name))
+    return doc.remove_block(_app(doc, name))
 
 
 def remove_database(doc, name: str, engine: str = "postgres"):
@@ -386,23 +415,23 @@ def _secret_env_block(third_party: str) -> str:
 def patch_call(doc, source_kind: str, source: str, target: str):
     if source_kind == "static_site":
         return doc.set_object_key(("locals",), site_config_local(source), url_env(target), service_url(target))
-    return doc.append_child_block(_containers(source), render_env(url_env(target), service_url(target)))
+    return doc.append_child_block(_containers(doc, source), render_env(url_env(target), service_url(target)))
 
 
 def patch_uncall(doc, source_kind: str, source: str, target: str):
     ref = f"{SERVICE}.{target}."
     if source_kind == "static_site":
         return doc.remove_object_keys(("locals",), site_config_local(source), lambda k, v: ref in v)
-    return doc.remove_child_blocks(_containers(source), "env", lambda t: ref in t)
+    return doc.remove_child_blocks(_containers(doc, source), "env", lambda t: ref in t)
 
 
 def patch_use(doc, service: str, third_party: str):
-    return doc.append_child_block(_containers(service), _secret_env_block(third_party))
+    return doc.append_child_block(_containers(doc, service), _secret_env_block(third_party))
 
 
 def patch_drop(doc, service: str, env_names: list[str]):
     quoted = [f'"{n}"' for n in env_names]
-    return doc.remove_child_blocks(_containers(service), "env", lambda t: any(q in t for q in quoted))
+    return doc.remove_child_blocks(_containers(doc, service), "env", lambda t: any(q in t for q in quoted))
 
 
 def remove_secret(doc, label: str):
@@ -460,15 +489,15 @@ def patch_cache_size(doc, name: str, size: str):
 
 
 def patch_link_cache(doc, service: str, cache: str):
-    if not doc.has_block(_svc(service) + ("template", "vpc_access")):
-        doc = doc.append_child_block(_svc(service) + ("template",), _VPC_ACCESS)
+    if not doc.has_block(_app(doc, service) + ("template", "vpc_access")):
+        doc = doc.append_child_block(_app(doc, service) + ("template",), _VPC_ACCESS)
     url = f'"redis://${{{CACHE}.{cache}.host}}:${{{CACHE}.{cache}.port}}"'
-    return doc.append_child_block(_containers(service), render_env(url_env(cache), url))
+    return doc.append_child_block(_containers(doc, service), render_env(url_env(cache), url))
 
 
 def patch_unlink_cache(doc, service: str, cache: str):
     ref = f"{CACHE}.{cache}."
-    return doc.remove_child_blocks(_containers(service), "env", lambda t: ref in t)
+    return doc.remove_child_blocks(_containers(doc, service), "env", lambda t: ref in t)
 
 
 def remove_cache(doc, name: str):
@@ -501,7 +530,7 @@ def grants(resources: list[Resource], service: str, bucket: str) -> list[Resourc
     """The IAM grants giving this app access to this bucket."""
     return [r for r in resources if r.type == IAM_MEMBER
             and f"{BUCKET}.{bucket}." in str(r.body.get("bucket", ""))
-            and f"{SERVICE}.{service}." in str(r.body.get("member", ""))]
+            and _is_member(str(r.body.get("member", "")), service)]
 
 
 def render_grant(resources: list[Resource], service: str, bucket: str, access: str) -> str | None:
@@ -509,18 +538,18 @@ def render_grant(resources: list[Resource], service: str, bucket: str, access: s
 resource "{IAM_MEMBER}" "{service}_{bucket}" {{
   bucket = {BUCKET}.{bucket}.name
   role   = "{BUCKET_ROLE[access]}"
-  member = "serviceAccount:${{{SERVICE}.{service}.template[0].service_account}}"
+  member = {_member(resources, service)}
 }}
 '''
 
 
 def patch_link_bucket(doc, service: str, bucket: str):
-    return doc.append_child_block(_containers(service), render_env(bucket_env(bucket), f"{BUCKET}.{bucket}.name"))
+    return doc.append_child_block(_containers(doc, service), render_env(bucket_env(bucket), f"{BUCKET}.{bucket}.name"))
 
 
 def patch_unlink_bucket(doc, service: str, bucket: str):
     ref = f"{BUCKET}.{bucket}."
-    return doc.remove_child_blocks(_containers(service), "env", lambda t: ref in t)
+    return doc.remove_child_blocks(_containers(doc, service), "env", lambda t: ref in t)
 
 
 def remove_bucket(doc, name: str):
@@ -587,11 +616,10 @@ resource "{SUBSCRIPTION}" "{name}" {{
 
 
 def queue_grants(resources: list[Resource], service: str, queue: str) -> list[Resource]:
-    member = f"{SERVICE}.{service}."
     subs = {s for s, t in _subscriptions(resources).items() if t == queue}
     out = []
     for r in resources:
-        if member not in str(r.body.get("member", "")):
+        if not _is_member(str(r.body.get("member", "")), service):
             continue
         if r.type == TOPIC_IAM and f"{TOPIC}.{queue}." in str(r.body.get("topic", "")):
             out.append(r)
@@ -601,7 +629,7 @@ def queue_grants(resources: list[Resource], service: str, queue: str) -> list[Re
 
 
 def render_queue_grant(resources: list[Resource], service: str, queue: str, mode: str) -> str | None:
-    member = f'"serviceAccount:${{{SERVICE}.{service}.template[0].service_account}}"'
+    member = _member(resources, service)
     if mode == "send":
         return f'''\
 resource "{TOPIC_IAM}" "{service}_{queue}" {{
@@ -621,12 +649,12 @@ resource "{SUBSCRIPTION_IAM}" "{service}_{queue}" {{
 
 def patch_link_queue(doc, service: str, queue: str, mode: str):
     ref = f"{TOPIC}.{queue}.id" if mode == "send" else f"{SUBSCRIPTION}.{queue}.id"
-    return doc.append_child_block(_containers(service), render_env(queue_env(queue, mode), ref))
+    return doc.append_child_block(_containers(doc, service), render_env(queue_env(queue, mode), ref))
 
 
 def patch_unlink_queue(doc, service: str, queue: str):
     refs = (f"{TOPIC}.{queue}.", f"{SUBSCRIPTION}.{queue}.")
-    return doc.remove_child_blocks(_containers(service), "env", lambda t: any(r in t for r in refs))
+    return doc.remove_child_blocks(_containers(doc, service), "env", lambda t: any(r in t for r in refs))
 
 
 def remove_queue(doc, name: str):
@@ -634,3 +662,31 @@ def remove_queue(doc, name: str):
         if doc.has_block(("resource", rtype, name)):
             doc = doc.remove_block(("resource", rtype, name))
     return doc
+
+
+# ---- workers: Cloud Run worker pools (no URL) -----------------------------------------
+
+def render_worker(name: str, instances: int, region: str, image: str = PLACEHOLDER_IMAGE) -> str:
+    todo = (f"      # TODO: build services/{name} and push it, then use that image.\n"
+            if image == PLACEHOLDER_IMAGE else "")
+    return f'''\
+# Worker: runs all the time, has no URL (Cloud Run worker pool).
+resource "{WORKER}" "{name}" {{
+  name     = "{name}"
+  location = "{region}"
+
+  scaling {{
+    manual_instance_count = {instances}
+  }}
+
+  template {{
+    containers {{
+{todo}      image = "{image}"
+    }}
+  }}
+}}
+'''
+
+
+def patch_instances(doc, name: str, instances: int):
+    return doc.set_attribute(("resource", WORKER, name, "scaling"), "manual_instance_count", str(int(instances)))

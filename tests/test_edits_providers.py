@@ -536,3 +536,60 @@ def test_gcp_queue_is_a_topic_with_one_subscription(tmp_path):
     text = (tmp_path / "infra" / "jobs_queue.tf").read_text()
     assert 'resource "google_pubsub_topic" "jobs"' in text
     assert 'resource "google_pubsub_subscription" "jobs"' in text
+
+
+# ---- worker --------------------------------------------------------------------------
+
+from common_ground.edits import AddWorker  # noqa: E402
+
+WORKER_TYPE = {"gcp": "google_cloud_run_v2_worker_pool", "aws": "aws_ecs_service"}
+
+
+def test_worker_scenario(empty):
+    provider = provider_of(empty)
+    apply(empty, AddService("api", framework="fastapi"))
+    apply(empty, AddWorker("mailer", instances=2))
+    node = extract(empty).get("worker:mailer")
+    assert {k: v for k, v in node.props.items() if k != "image"} == {"instances": 2}
+    assert node.source_refs[0].address == f"{WORKER_TYPE[provider]}.mailer"
+    assert (empty / "services" / "mailer" / "worker.py").exists()
+    assert extract(empty).get("service:api").kind == "service"  # a worker is not read as a service
+    fmt_clean(empty)
+
+    # a worker uses what a service uses, and calls services
+    apply(empty, AddDatabase("main", engine="postgres", size="small"))
+    apply(empty, AddQueue("jobs"))
+    apply(empty, AddBucket("files"))
+    apply(empty, AddCache("hot"))
+    for edit in [Link("mailer", "main", access="ro"), LinkQueue("mailer", "jobs", mode="receive"),
+                 LinkBucket("mailer", "files", access="rw"), LinkCache("mailer", "hot"),
+                 UseThirdParty("mailer", "sendgrid"), Call("worker:mailer", "service:api")]:
+        apply(empty, edit)
+    rels = relations(empty)
+    assert {target for (_, source, target) in rels if source == "worker:mailer"} == {
+        "database:main", "queue:jobs", "bucket:files", "cache:hot", "third_party:sendgrid", "service:api"}
+    assert rels[("link", "worker:mailer", "queue:jobs")]["mode"] == "receive"
+    fmt_clean(empty)
+
+    apply(empty, SetStack("worker:mailer", {"instances": 3}))
+    assert extract(empty).get("worker:mailer").props["instances"] == 3
+    fmt_clean(empty)
+
+    apply(empty, Remove("worker:mailer"))  # its env vars and grants go with it
+    assert "worker:mailer" not in ids(empty)
+    assert not any(source == "worker:mailer" for (_, source, _) in relations(empty))
+    fmt_clean(empty)
+
+
+@pytest.mark.parametrize("edit, code", [
+    (Call("service:api", "worker:mailer"), "INVALID_VALUE"),  # a worker has no URL
+    (AddService("mailer", framework="fastapi"), "ALREADY_EXISTS"),  # one name per app
+    (AddWorker("mailer2", instances=0), "INVALID_VALUE"),
+    (SetStack("worker:mailer", {"exposure": "public"}), "INVALID_VALUE"),
+])
+def test_worker_refusals(empty, edit, code):
+    apply(empty, AddService("api", framework="fastapi"))
+    apply(empty, AddWorker("mailer"))
+    with pytest.raises(EditError) as e:
+        apply(empty, edit)
+    assert e.value.code == code

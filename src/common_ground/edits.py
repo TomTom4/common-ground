@@ -158,6 +158,15 @@ class UnlinkBucket:
 
 
 @dataclass(frozen=True)
+class AddWorker:
+    """A long-running app with no URL (Cloud Run worker pool, ECS service without load balancer)."""
+
+    name: str
+    instances: int = 1
+    image: str | None = None  # the image your CI pushes; None runs the provider's sample image
+
+
+@dataclass(frozen=True)
 class AddQueue:
     name: str
 
@@ -179,13 +188,13 @@ class UnlinkQueue:
 
 Edit = (AddDatabase | AddService | Link | Unlink | SetStack | Remove
         | AddStaticSite | Call | Uncall | UseThirdParty | DropThirdParty | AddCache | LinkCache | UnlinkCache
-        | AddBucket | LinkBucket | UnlinkBucket | AddQueue | LinkQueue | UnlinkQueue)
+        | AddBucket | LinkBucket | UnlinkBucket | AddQueue | LinkQueue | UnlinkQueue | AddWorker)
 
 # Changing these would mean rewriting app code or migrating data: not an infra edit.
 _IMMUTABLE = {Kind.SERVICE: {"framework"}, Kind.DATABASE: {"engine"},
-              Kind.STATIC_SITE: {"framework"}, Kind.THIRD_PARTY: set(), Kind.CACHE: {"engine"}, Kind.BUCKET: set(), Kind.QUEUE: set()}
+              Kind.STATIC_SITE: {"framework"}, Kind.THIRD_PARTY: set(), Kind.CACHE: {"engine"}, Kind.BUCKET: set(), Kind.QUEUE: set(), Kind.WORKER: set()}
 _SETTABLE = {Kind.SERVICE: {"exposure", "min_instances", "max_instances", "image"}, Kind.DATABASE: {"size"},
-             Kind.STATIC_SITE: set(), Kind.THIRD_PARTY: set(), Kind.CACHE: {"size"}, Kind.BUCKET: set(), Kind.QUEUE: set()}
+             Kind.STATIC_SITE: set(), Kind.THIRD_PARTY: set(), Kind.CACHE: {"size"}, Kind.BUCKET: set(), Kind.QUEUE: set(), Kind.WORKER: {"instances", "image"}}
 
 
 @dataclass
@@ -232,11 +241,20 @@ def _check_image(image: str) -> None:
 
 
 def _check_new(graph: ConceptGraph, node_id: str) -> None:
-    try:
-        graph.get(node_id)
-    except UnknownNode:
-        return
-    raise EditError("ALREADY_EXISTS", f"{node_id} already exists")
+    kind, name = node_id.split(":", 1)
+    # services and workers share one name space: env vars and resources are named after the app
+    ids = [f"{k}:{name}" for k in (Kind.SERVICE, Kind.WORKER)] if kind in (Kind.SERVICE, Kind.WORKER) else [node_id]
+    for i in ids:
+        if graph.has(i):
+            raise EditError("ALREADY_EXISTS", f"{i} already exists")
+
+
+def _app(graph: ConceptGraph, name: str) -> Node:
+    """A service or a worker, by name."""
+    for kind in (Kind.SERVICE, Kind.WORKER):
+        if graph.has(f"{kind}:{name}"):
+            return graph.get(f"{kind}:{name}")
+    raise EditError("UNKNOWN_NODE", f"no service or worker named {name}")
 
 
 def _check_free(repo: Path, rel: str) -> None:
@@ -384,7 +402,7 @@ def _relation(graph: ConceptGraph, kind: RelationKind, source: str, target: str)
 
 def _plan_link(e: Link, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
     _check_choice("access", e.access, ACCESS)
-    svc = _existing(graph, f"{Kind.SERVICE}:{e.service}")
+    svc = _app(graph, e.service)
     db = _existing(graph, f"{Kind.DATABASE}:{e.database}")
     rel, doc = _doc(repo, svc)
     linked = any(r.target == db.id for r in graph.relations_from(svc.id))
@@ -397,7 +415,7 @@ def _plan_link(e: Link, graph: ConceptGraph, repo: Path, config: Config) -> _Pla
 
 
 def _plan_unlink(e: Unlink, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
-    svc = _existing(graph, f"{Kind.SERVICE}:{e.service}")
+    svc = _app(graph, e.service)
     db = _existing(graph, f"{Kind.DATABASE}:{e.database}")
     if not any(r.target == db.id for r in graph.relations_from(svc.id)):
         raise EditError("NOT_LINKED", f"{svc.id} is not linked to {db.id}")
@@ -432,6 +450,14 @@ def _plan_set_stack(e: SetStack, graph: ConceptGraph, repo: Path, config: Config
             _check_image(props["image"])
             doc = prov.patch_image(doc, node.name, props["image"])
         doc = prov.patch_scaling(doc, node.name, e.props.get("min_instances"), e.props.get("max_instances"))
+    elif node.kind is Kind.WORKER:
+        if int(props["instances"]) < 1:
+            raise EditError("INVALID_VALUE", f"instances={props['instances']}: a worker runs at least 1")
+        if "image" in e.props:
+            _check_image(props["image"])
+            doc = prov.patch_image(doc, node.name, props["image"])
+        if "instances" in e.props:
+            doc = prov.patch_instances(doc, node.name, props["instances"])
     elif node.kind is Kind.CACHE:
         _check_choice("size", props["size"], SIZES)
         doc = prov.patch_cache_size(doc, node.name, props["size"])
@@ -474,7 +500,7 @@ def _plan_remove(e: Remove, graph: ConceptGraph, repo: Path, config: Config) -> 
     if users:
         raise EditError("IN_USE", f"{node.id} is used by {', '.join(r.source for r in users)}; remove those links first")
     rel = node.source_refs[0].path
-    if node.kind is Kind.SERVICE:
+    if node.kind in (Kind.SERVICE, Kind.WORKER):
         for link in graph.relations_from(node.id):
             kind, target = link.target.split(":", 1)
             if kind == Kind.BUCKET:
@@ -537,8 +563,8 @@ def _plan_add_static_site(e: AddStaticSite, graph: ConceptGraph, repo: Path, con
 
 def _plan_call(e: Call, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
     src, tgt = _existing(graph, e.source), _existing(graph, e.target)
-    if src.kind not in (Kind.SERVICE, Kind.STATIC_SITE) or tgt.kind is not Kind.SERVICE or src.id == tgt.id:
-        raise EditError("INVALID_VALUE", f"{src.id} can't call {tgt.id}: a service or static site calls another service")
+    if src.kind not in (Kind.SERVICE, Kind.WORKER, Kind.STATIC_SITE) or tgt.kind is not Kind.SERVICE or src.id == tgt.id:
+        raise EditError("INVALID_VALUE", f"{src.id} can't call {tgt.id}: only a service has a URL to call")
     if _relation(graph, RelationKind.CALL, src.id, tgt.id):
         raise EditError("ALREADY_EXISTS", f"{src.id} already calls {tgt.id}")
     rel, doc = _doc(repo, src)
@@ -563,7 +589,7 @@ def _plan_uncall(e: Uncall, graph: ConceptGraph, repo: Path, config: Config) -> 
 
 def _plan_use(e: UseThirdParty, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
     _check_name(e.third_party)
-    svc = _existing(graph, f"{Kind.SERVICE}:{e.service}")
+    svc = _app(graph, e.service)
     tp_id = f"{Kind.THIRD_PARTY}:{e.third_party}"
     if _relation(graph, RelationKind.USE, svc.id, tp_id):
         raise EditError("ALREADY_EXISTS", f"{svc.id} already uses {tp_id}")
@@ -590,7 +616,7 @@ def _plan_use(e: UseThirdParty, graph: ConceptGraph, repo: Path, config: Config)
 
 
 def _plan_drop(e: DropThirdParty, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
-    svc = _existing(graph, f"{Kind.SERVICE}:{e.service}")
+    svc = _app(graph, e.service)
     tp_id = f"{Kind.THIRD_PARTY}:{e.third_party}"
     use = _relation(graph, RelationKind.USE, svc.id, tp_id)
     if use is None:
@@ -627,7 +653,7 @@ def _plan_add_cache(e: AddCache, graph: ConceptGraph, repo: Path, config: Config
 
 
 def _plan_link_cache(e: LinkCache, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
-    svc = _existing(graph, f"{Kind.SERVICE}:{e.service}")
+    svc = _app(graph, e.service)
     cache = _existing(graph, f"{Kind.CACHE}:{e.cache}")
     if _relation(graph, RelationKind.LINK, svc.id, cache.id):
         raise EditError("ALREADY_EXISTS", f"{svc.id} already uses {cache.id}")
@@ -640,7 +666,7 @@ def _plan_link_cache(e: LinkCache, graph: ConceptGraph, repo: Path, config: Conf
 
 
 def _plan_unlink_cache(e: UnlinkCache, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
-    svc = _existing(graph, f"{Kind.SERVICE}:{e.service}")
+    svc = _app(graph, e.service)
     cache = _existing(graph, f"{Kind.CACHE}:{e.cache}")
     if not _relation(graph, RelationKind.LINK, svc.id, cache.id):
         raise EditError("NOT_LINKED", f"{svc.id} does not use {cache.id}")
@@ -679,7 +705,7 @@ def _drop_grants(docs: _Docs, repo: Path, config: Config, service: str, target: 
 
 def _plan_link_bucket(e: LinkBucket, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
     _check_choice("access", e.access, ACCESS)
-    svc = _existing(graph, f"{Kind.SERVICE}:{e.service}")
+    svc = _app(graph, e.service)
     bucket = _existing(graph, f"{Kind.BUCKET}:{e.bucket}")
     prov = _prov(config)
     grant = prov.render_grant(read_dir(repo / config.paths.infra, repo), svc.name, bucket.name, e.access)
@@ -700,7 +726,7 @@ def _plan_link_bucket(e: LinkBucket, graph: ConceptGraph, repo: Path, config: Co
 
 
 def _plan_unlink_bucket(e: UnlinkBucket, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
-    svc = _existing(graph, f"{Kind.SERVICE}:{e.service}")
+    svc = _app(graph, e.service)
     bucket = _existing(graph, f"{Kind.BUCKET}:{e.bucket}")
     if not _relation(graph, RelationKind.LINK, svc.id, bucket.id):
         raise EditError("NOT_LINKED", f"{svc.id} does not use {bucket.id}")
@@ -734,7 +760,7 @@ def _plan_add_queue(e: AddQueue, graph: ConceptGraph, repo: Path, config: Config
 
 def _plan_link_queue(e: LinkQueue, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
     _check_choice("mode", e.mode, QUEUE_MODES)
-    svc = _existing(graph, f"{Kind.SERVICE}:{e.service}")
+    svc = _app(graph, e.service)
     queue = _existing(graph, f"{Kind.QUEUE}:{e.queue}")
     prov = _prov(config)
     grant = prov.render_queue_grant(read_dir(repo / config.paths.infra, repo), svc.name, queue.name, e.mode)
@@ -757,7 +783,7 @@ def _plan_link_queue(e: LinkQueue, graph: ConceptGraph, repo: Path, config: Conf
 
 
 def _plan_unlink_queue(e: UnlinkQueue, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
-    svc = _existing(graph, f"{Kind.SERVICE}:{e.service}")
+    svc = _app(graph, e.service)
     queue = _existing(graph, f"{Kind.QUEUE}:{e.queue}")
     if not _relation(graph, RelationKind.LINK, svc.id, queue.id):
         raise EditError("NOT_LINKED", f"{svc.id} does not use {queue.id}")
@@ -770,6 +796,34 @@ def _plan_unlink_queue(e: UnlinkQueue, graph: ConceptGraph, repo: Path, config: 
     expected = graph.copy()
     expected.unlink(svc.id, queue.id)
     return _Plan(docs.writes(), expected)
+
+
+# ---- workers ------------------------------------------------------------------------
+
+def _plan_add_worker(e: AddWorker, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
+    _check_name(e.name)
+    if e.instances < 1:
+        raise EditError("INVALID_VALUE", f"instances={e.instances}: a worker runs at least 1")
+    if e.image is not None:
+        _check_image(e.image)
+    _check_new(graph, f"{Kind.WORKER}:{e.name}")
+    prov = _prov(config)
+    image = e.image or prov.PLACEHOLDER_IMAGE
+    rel = f"{config.paths.infra}/{prov.service_file(e.name)}"
+    folder = f"{config.paths.services}/{e.name}"
+    _check_free(repo, rel)
+    _check_free(repo, folder)
+
+    writes: dict[str, str | None] = {}
+    _bootstrap(repo, config, writes)
+    writes[rel] = prov.render_worker(e.name, e.instances, config.region, image)
+    for sub, text in skeletons.worker(e.name).items():
+        writes[f"{folder}/{sub}"] = text
+
+    expected = graph.copy()
+    expected.add(Node.create(Kind.WORKER, e.name, {"instances": e.instances, "image": image},
+                             [SourceRef(rel, f"{prov.WORKER}.{e.name}")]))
+    return _Plan(writes, expected, [f"{folder}: a Python worker loop (worker.py)"])
 
 
 _PLANNERS = {
@@ -793,6 +847,7 @@ _PLANNERS = {
     AddQueue: _plan_add_queue,
     LinkQueue: _plan_link_queue,
     UnlinkQueue: _plan_unlink_queue,
+    AddWorker: _plan_add_worker,
 }
 
 

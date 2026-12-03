@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from common_ground.config import CONFIG_FILE
-from common_ground.edits import (AddBucket, AddCache, AddDatabase, AddQueue, AddService, AddStaticSite, Call, Link,
+from common_ground.edits import (AddBucket, AddCache, AddDatabase, AddQueue, AddService, AddStaticSite, AddWorker, Call, Link,
                                  LinkBucket, LinkCache, LinkQueue, UseThirdParty, apply)
 
 pytestmark = pytest.mark.skipif(
@@ -47,6 +47,11 @@ def test_every_concept_validates(provider, tmp_path):
         LinkQueue("api", "jobs", mode="send"),
         LinkQueue("mailer", "jobs", mode="receive"),
         UseThirdParty("mailer", "sendgrid"),
+        AddWorker("indexer", instances=2),
+        LinkQueue("indexer", "jobs", mode="receive"),
+        LinkCache("indexer", "hot"),
+        LinkBucket("indexer", "uploads", access="rw"),
+        Call("worker:indexer", "service:api"),
     ]:
         apply(tmp_path, edit)
     init = terraform(tmp_path, "init", "-backend=false", "-input=false")
