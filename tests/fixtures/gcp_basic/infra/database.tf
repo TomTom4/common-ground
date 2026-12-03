@@ -16,8 +16,21 @@ resource "google_sql_database_instance" "analytics" {
   }
 }
 
-resource "google_firestore_database" "events" {
-  name        = "events"
-  location_id = "europe-west1"
-  type        = "FIRESTORE_NATIVE"
+resource "mongodbatlas_advanced_cluster" "events" {
+  project_id   = var.atlas_project_id
+  name         = "events"
+  cluster_type = "REPLICASET"
+
+  replication_specs {
+    region_configs {
+      provider_name = "GCP"
+      region_name   = "WESTERN_EUROPE"
+      priority      = 7
+
+      electable_specs {
+        instance_size = "M30"
+        node_count    = 3
+      }
+    }
+  }
 }

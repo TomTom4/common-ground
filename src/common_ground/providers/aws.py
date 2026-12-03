@@ -14,6 +14,7 @@ from typing import Any
 
 from common_ground.concepts import ConceptGraph, Kind, Node, Relation, RelationKind, SourceRef
 from common_ground.config import Config
+from common_ground.providers import atlas
 from common_ground.providers.common import (EnvVar, add_app_relations, add_bucket_links, add_cache_links, bucket_env,
                                             config_keys, secret_env,
                                             secret_label, site_config_local, url_env)
@@ -24,7 +25,6 @@ SERVICE = "aws_ecs_service"
 TASK = "aws_ecs_task_definition"
 SCALING = "aws_appautoscaling_target"
 DATABASE = "aws_db_instance"
-NOSQL = "aws_dynamodb_table"
 BUCKET = "aws_s3_bucket"
 WEBSITE = "aws_s3_bucket_website_configuration"
 OBJECT = "aws_s3_object"
@@ -48,7 +48,7 @@ def env_prefix(database: str) -> str:
 
 
 def database_type(engine: str) -> str:
-    return NOSQL if engine == "nosql" else DATABASE
+    return atlas.CLUSTER if engine == "mongodb" else DATABASE
 
 
 def connection_env(database: str) -> str:
@@ -76,7 +76,7 @@ def to_graph(resources: list[Resource], locals_: dict[str, tuple[Any, str]], rep
     graph = ConceptGraph()
     by_key = {(r.type, r.label): r for r in resources}
     services = [r for r in resources if r.type == SERVICE]
-    databases = {r.label for r in resources if r.type in (DATABASE, NOSQL)}
+    databases = {r.label for r in resources if r.type in (DATABASE, atlas.CLUSTER)}
 
     for r in services:
         net = block(r.body, "network_configuration")
@@ -102,8 +102,8 @@ def to_graph(resources: list[Resource], locals_: dict[str, tuple[Any, str]], rep
             engine = engine if engine in ("postgres", "mysql") else "other"
             size = _size(unquote(r.body.get("instance_class", '""')))
             graph.add(Node.create(Kind.DATABASE, r.label, {"engine": engine, "size": size}, [SourceRef(r.path, r.address)]))
-        elif r.type == NOSQL:
-            graph.add(Node.create(Kind.DATABASE, r.label, {"engine": "nosql"}, [SourceRef(r.path, r.address)]))
+    for node in atlas.nodes(resources):
+        graph.add(node)
 
     for r in services:
         env = locals_.get(env_local(r.label), ({}, ""))[0]
@@ -111,7 +111,7 @@ def to_graph(resources: list[Resource], locals_: dict[str, tuple[Any, str]], rep
         parts = [r.body, env]
         if (TASK, r.label) in by_key:
             parts.append(by_key[(TASK, r.label)].body)
-        refs = set(re.findall(rf"(?:{DATABASE}|{NOSQL})\.([\w-]+)", json.dumps(parts)))
+        refs = set(re.findall(rf"(?:{DATABASE}|{atlas.CLUSTER})\.([\w-]+)", json.dumps(parts)))
         for name in sorted(refs & databases):
             access = unquote(env.get(access_env(name), '"rw"'))
             graph.link(Relation(RelationKind.LINK, f"service:{r.label}", f"database:{name}", {"access": access}))
@@ -284,26 +284,8 @@ locals {{
 
 
 def render_database(name: str, engine: str, size: str | None, region: str) -> str:
-    if engine == "nosql":
-        # One table, single-table design: generic partition and sort keys, billed per request.
-        return f'''\
-resource "{NOSQL}" "{name}" {{
-  name         = "{name}"
-  billing_mode = "PAY_PER_REQUEST"
-  hash_key     = "pk"
-  range_key    = "sk"
-
-  attribute {{
-    name = "pk"
-    type = "S"
-  }}
-
-  attribute {{
-    name = "sk"
-    type = "S"
-  }}
-}}
-'''
+    if engine == "mongodb":
+        return atlas.render(name, size, "AWS", region)
     return f'''\
 resource "{DATABASE}" "{name}" {{
   identifier                  = "{name}"
@@ -344,13 +326,13 @@ def patch_size(doc, name: str, size: str):
 def patch_link(doc, service: str, database: str, access: str, linked: bool, engine: str = "postgres"):
     local = env_local(service)
     if not linked:
-        attr = "name" if engine == "nosql" else "endpoint"
-        doc = doc.set_object_key(("locals",), local, connection_env(database), f"{database_type(engine)}.{database}.{attr}")
+        ref = atlas.connection_ref(database) if engine == "mongodb" else f"{DATABASE}.{database}.endpoint"
+        doc = doc.set_object_key(("locals",), local, connection_env(database), ref)
     return doc.set_object_key(("locals",), local, access_env(database), f'"{access}"')
 
 
 def patch_unlink(doc, service: str, database: str):
-    refs = (f"{DATABASE}.{database}.", f"{NOSQL}.{database}.")
+    refs = (f"{DATABASE}.{database}.", f"{atlas.CLUSTER}.{database}.")
     return doc.remove_object_keys(("locals",), env_local(service),
                                   lambda k, v: any(r in v for r in refs) or k == access_env(database))
 

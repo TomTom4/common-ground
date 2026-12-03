@@ -59,7 +59,7 @@ resource "aws_ecs_task_definition" "billing" {
     environment = [
       { name = "DATABASE_HOST", value = aws_db_instance.main.address },
       { name = "SENDGRID_URL", value = "https://api.sendgrid.com" },
-      { name = "EVENTS_TABLE", value = aws_dynamodb_table.events.name },
+      { name = "EVENTS_MONGO_URI", value = mongodbatlas_advanced_cluster.events.connection_strings[0].standard_srv },
     ]
     secrets = [{ name = "STRIPE_API_KEY", valueFrom = aws_secretsmanager_secret.stripe_api_key.arn }]
   }])

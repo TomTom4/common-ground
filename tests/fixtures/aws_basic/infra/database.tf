@@ -12,13 +12,21 @@ resource "aws_db_instance" "analytics" {
   instance_class = "db.t4g.micro"
 }
 
-resource "aws_dynamodb_table" "events" {
+resource "mongodbatlas_advanced_cluster" "events" {
+  project_id   = var.atlas_project_id
   name         = "events"
-  billing_mode = "PAY_PER_REQUEST"
-  hash_key     = "id"
+  cluster_type = "REPLICASET"
 
-  attribute {
-    name = "id"
-    type = "S"
+  replication_specs {
+    region_configs {
+      provider_name = "AWS"
+      region_name   = "EU_WEST_1"
+      priority      = 7
+
+      electable_specs {
+        instance_size = "M30"
+        node_count    = 3
+      }
+    }
   }
 }

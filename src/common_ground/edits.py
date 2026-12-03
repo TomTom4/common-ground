@@ -15,6 +15,7 @@ from common_ground.concepts import ConceptGraph, Kind, Node, Relation, RelationK
 from common_ground.config import Config, load
 from common_ground.extract import ExtractError, extract
 from common_ground import providers
+from common_ground.providers import atlas
 from common_ground import skeletons
 from common_ground.hcl_patch import HclDocument, PatchError
 from common_ground.providers.common import bucket_env, secret_env, secret_label, url_env
@@ -22,7 +23,7 @@ from common_ground.terraform import has_provider, read_dir
 
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,48}$")
 RESERVED = {"providers"}
-ENGINES = ("postgres", "mysql", "nosql")  # nosql: Firestore / DynamoDB, serverless, no size
+ENGINES = ("postgres", "mysql", "mongodb")  # mongodb: on Atlas, in your cloud
 ACCESS = ("rw", "ro")
 EXPOSURES = ("public", "internal")
 SIZES = ("small", "medium", "large")
@@ -38,7 +39,7 @@ class EditError(Exception):
 class AddDatabase:
     name: str
     engine: str
-    size: str = "small"  # ignored for nosql
+    size: str = "small"
 
 
 @dataclass(frozen=True)
@@ -239,12 +240,30 @@ def _bootstrap(repo: Path, config: Config, writes: dict[str, str | None]) -> Non
 # ---- planning -------------------------------------------------------------
 
 
+def _requirements_file(repo: Path, config: Config, writes: dict[str, str | None]) -> str | None:
+    """The .tf file holding the module's one `required_providers` block, if any."""
+    infra = repo / config.paths.infra
+    texts = {rel: text for rel, text in writes.items() if text is not None}
+    for path in sorted(infra.glob("*.tf")) if infra.exists() else []:
+        texts.setdefault(f"{config.paths.infra}/{path.name}", path.read_text())
+    return next((rel for rel, text in sorted(texts.items())
+                 if HclDocument(text).has_block(("terraform", "required_providers"))), None)
+
+
+def _add_atlas_provider(repo: Path, config: Config, writes: dict[str, str | None]) -> None:
+    atlas_rel = f"{config.paths.infra}/{atlas.PROVIDER_FILE}"
+    _check_free(repo, atlas_rel)
+    req = _requirements_file(repo, config, writes)
+    if req is not None:
+        text = writes.get(req) or (repo / req).read_text()
+        writes[req] = atlas.require(HclDocument(text)).text
+    writes[atlas_rel] = atlas.render_provider(with_requirement=req is None)
+
+
 def _plan_add_database(e: AddDatabase, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
     _check_name(e.name)
     _check_choice("engine", e.engine, ENGINES)
-    nosql = e.engine == "nosql"
-    if not nosql:
-        _check_choice("size", e.size, SIZES)
+    _check_choice("size", e.size, SIZES)
     _check_new(graph, f"{Kind.DATABASE}:{e.name}")
     prov = _prov(config)
     rel = f"{config.paths.infra}/{prov.database_file(e.name)}"
@@ -253,10 +272,12 @@ def _plan_add_database(e: AddDatabase, graph: ConceptGraph, repo: Path, config: 
     writes: dict[str, str | None] = {}
     _bootstrap(repo, config, writes)
     writes[rel] = prov.render_database(e.name, e.engine, e.size, config.region)
+    if e.engine == "mongodb" and not has_provider(repo / config.paths.infra, "mongodbatlas"):
+        _add_atlas_provider(repo, config, writes)
 
     expected = graph.copy()
-    props = {"engine": e.engine} if nosql else {"engine": e.engine, "size": e.size}
-    expected.add(Node.create(Kind.DATABASE, e.name, props, [SourceRef(rel, f"{prov.database_type(e.engine)}.{e.name}")]))
+    expected.add(Node.create(Kind.DATABASE, e.name, {"engine": e.engine, "size": e.size},
+                             [SourceRef(rel, f"{prov.database_type(e.engine)}.{e.name}")]))
     return _Plan(writes, expected)
 
 
@@ -375,8 +396,6 @@ def _plan_set_stack(e: SetStack, graph: ConceptGraph, repo: Path, config: Config
         raise EditError("IMMUTABLE", f"{', '.join(sorted(keys & _IMMUTABLE[node.kind]))} can't change after creation")
     if not _SETTABLE[node.kind]:
         raise EditError("INVALID_VALUE", f"a {node.kind} has no stack props to change")
-    if node.props.get("engine") == "nosql" and keys:
-        raise EditError("INVALID_VALUE", "a NoSQL database has no size: it scales on its own")
     unknown = keys - _SETTABLE[node.kind]
     if unknown:
         raise EditError("INVALID_VALUE", f"unknown {node.kind} props: {', '.join(sorted(unknown))}")
@@ -398,7 +417,8 @@ def _plan_set_stack(e: SetStack, graph: ConceptGraph, repo: Path, config: Config
         doc = prov.patch_cache_size(doc, node.name, props["size"])
     else:
         _check_choice("size", props["size"], SIZES)
-        doc = prov.patch_size(doc, node.name, props["size"])
+        patch_size = atlas.patch_size if node.props.get("engine") == "mongodb" else prov.patch_size
+        doc = patch_size(doc, node.name, props["size"])
 
     expected = graph.copy()
     expected.replace(Node.create(node.kind, node.name, props, node.source_refs))
@@ -454,7 +474,15 @@ def _plan_remove(e: Remove, graph: ConceptGraph, repo: Path, config: Config) -> 
         if (repo / config.paths.sites / node.name).exists():
             notes.append(f"{config.paths.sites}/{node.name} kept: delete the code yourself if you don't need it")
     else:
-        docs.set(rel, prov.remove_database(docs.get(rel), node.name, node.props.get("engine", "postgres")))
+        engine = node.props.get("engine", "postgres")
+        docs.set(rel, prov.remove_database(docs.get(rel), node.name, engine))
+        mongos = [n for n in graph.nodes_at(1) if n.kind is Kind.DATABASE and n.props.get("engine") == "mongodb"]
+        atlas_rel = f"{config.paths.infra}/{atlas.PROVIDER_FILE}"
+        if engine == "mongodb" and len(mongos) == 1 and (repo / atlas_rel).exists():
+            docs.set(atlas_rel, HclDocument(""))  # the last MongoDB is gone: so is the Atlas provider
+            req = _requirements_file(repo, config, {atlas_rel: None})
+            if req is not None and req != atlas_rel:
+                docs.set(req, atlas.unrequire(docs.get(req)))
     expected.remove(node.id)
     return _Plan(docs.writes(), expected, notes)
 

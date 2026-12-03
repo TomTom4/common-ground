@@ -52,8 +52,8 @@ resource "google_cloud_run_v2_service" "billing" {
         value = "https://api.sendgrid.com"
       }
       env {
-        name  = "EVENTS_TABLE"
-        value = google_firestore_database.events.name
+        name  = "EVENTS_MONGO_URI"
+        value = mongodbatlas_advanced_cluster.events.connection_strings[0].standard_srv
       }
     }
     volumes {

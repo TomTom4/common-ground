@@ -337,48 +337,62 @@ def test_hand_written_cache_link_can_be_removed(fixture, tmp_path):
     assert ("link", "service:orders", "cache:sessions") not in relations(repo)
 
 
-# ---- NoSQL database ------------------------------------------------------------------
+# ---- MongoDB (Atlas) -----------------------------------------------------------------
 
-NOSQL_TYPE = {"gcp": "google_firestore_database", "aws": "aws_dynamodb_table"}
-
-
-def test_nosql_scenario(empty):
-    apply(empty, AddService("api", framework="fastapi"))
-    apply(empty, AddDatabase("events", engine="nosql"))
-    node = extract(empty).get("database:events")
-    assert node.props == {"engine": "nosql"}  # serverless: no size
+def test_mongodb_scenario(empty):
     provider = "aws" if "aws" in (empty / CONFIG_FILE).read_text() else "gcp"
-    assert node.source_refs[0].address == f"{NOSQL_TYPE[provider]}.events"
+    apply(empty, AddService("api", framework="fastapi"))
+    apply(empty, AddDatabase("events", engine="mongodb", size="small"))
+    node = extract(empty).get("database:events")
+    assert node.props == {"engine": "mongodb", "size": "small"}
+    assert node.source_refs[0].address == "mongodbatlas_advanced_cluster.events"
+    tf = (empty / "infra" / "events_db.tf").read_text()
+    assert f'provider_name = "{provider.upper()}"' in tf  # Atlas runs it in your cloud
+    atlas = (empty / "infra" / "atlas.tf").read_text()  # Atlas's own provider, next to the cloud's
+    assert 'provider "mongodbatlas"' in atlas and 'variable "atlas_project_id"' in atlas
     fmt_clean(empty)
+
+    # Terraform accepts one required_providers block per module: Atlas joins the cloud's
+    infra = "\n".join(p.read_text() for p in (empty / "infra").glob("*.tf"))
+    assert infra.count("required_providers") == 1 and 'source  = "mongodb/mongodbatlas"' in infra
+
+    apply(empty, AddDatabase("logs", engine="mongodb", size="medium"))
+    assert (empty / "infra" / "atlas.tf").read_text().count('provider "mongodbatlas"') == 1
 
     apply(empty, Link("api", "events", access="ro"))
     assert shape(empty)[1] == {("service:api", "database:events"): "ro"}
     text = (empty / "infra" / "api.tf").read_text()
-    assert "EVENTS_DB_CONNECTION" in text and f"{NOSQL_TYPE[provider]}.events.name" in text
+    assert "EVENTS_DB_CONNECTION" in text and "mongodbatlas_advanced_cluster.events.connection_strings" in text
     apply(empty, Link("api", "events", access="rw"))
     assert shape(empty)[1] == {("service:api", "database:events"): "rw"}
-    fmt_clean(empty)
 
-    with pytest.raises(EditError) as e:
-        apply(empty, SetStack("database:events", {"size": "large"}))
-    assert e.value.code == "INVALID_VALUE"
+    apply(empty, SetStack("database:events", {"size": "large"}))
+    assert extract(empty).get("database:events").props["size"] == "large"
+    fmt_clean(empty)
 
     apply(empty, Unlink("api", "events"))
     assert shape(empty)[1] == {}
-    apply(empty, Remove("database:events"))
-    apply(empty, Remove("service:api"))
+    for name in ("database:events", "database:logs", "service:api"):
+        apply(empty, Remove(name))
     assert sorted(p.name for p in (empty / "infra").iterdir()) == ["providers.tf"]
+    assert "mongodbatlas" not in (empty / "infra" / "providers.tf").read_text()
 
 
-def test_sql_and_nosql_side_by_side(empty):
+def test_sql_and_mongodb_side_by_side(empty):
     apply(empty, AddService("api", framework="fastapi"))
     apply(empty, AddDatabase("main", engine="postgres", size="small"))
-    apply(empty, AddDatabase("events", engine="nosql"))
+    apply(empty, AddDatabase("events", engine="mongodb", size="small"))
     apply(empty, Link("api", "main"))
     apply(empty, Link("api", "events"))
     assert shape(empty)[1] == {("service:api", "database:main"): "rw", ("service:api", "database:events"): "rw"}
     apply(empty, Unlink("api", "main"))
     assert shape(empty)[1] == {("service:api", "database:events"): "rw"}
+
+
+def test_nosql_is_no_longer_an_engine(empty):
+    with pytest.raises(EditError) as e:
+        apply(empty, AddDatabase("events", engine="nosql"))
+    assert e.value.code == "INVALID_VALUE"
 
 
 # ---- bucket --------------------------------------------------------------------------
