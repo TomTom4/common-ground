@@ -18,7 +18,7 @@ from common_ground import providers
 from common_ground.providers import atlas
 from common_ground import skeletons
 from common_ground.hcl_patch import HclDocument, PatchError
-from common_ground.providers.common import APP_KINDS, QUEUE_MODES, TOPIC_MODES, bucket_env, cron_error, secret_env, secret_label, url_env
+from common_ground.providers.common import APP_KINDS, QUEUE_MODES, TOPIC_MODES, GatewayState, bucket_env, cron_error, secret_env, secret_label, url_env
 from common_ground.terraform import has_provider, read_dir
 
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,48}$")
@@ -217,16 +217,64 @@ class UnlinkTopic:
     topic: str
 
 
+@dataclass(frozen=True)
+class AddGateway:
+    """One public address in front of apps and sites; `cdn` caches what they serve at the edge."""
+
+    name: str
+    cdn: bool = False
+
+
+@dataclass(frozen=True)
+class Route:
+    """The gateway sends requests under `path` to a service or a static site. "/" = everything not routed
+    elsewhere, so it comes first. Routing the same target again changes its path."""
+
+    gateway: str
+    target: str  # node id: service:<name> or static_site:<name>
+    path: str = "/"
+
+
+@dataclass(frozen=True)
+class Unroute:
+    gateway: str
+    target: str
+
+
+@dataclass(frozen=True)
+class AddDomain:
+    name: str
+    dns_name: str  # example.com
+
+
+@dataclass(frozen=True)
+class PointDomain:
+    """A name in the domain points at the gateway ("" = the domain itself); the gateway then serves HTTPS
+    for it. Pointing again changes the name."""
+
+    domain: str
+    gateway: str
+    subdomain: str = ""
+
+
+@dataclass(frozen=True)
+class UnpointDomain:
+    domain: str
+    gateway: str
+
+
 Edit = (AddDatabase | AddService | Link | Unlink | SetStack | Remove
         | AddStaticSite | Call | Uncall | UseThirdParty | DropThirdParty | AddCache | LinkCache | UnlinkCache
-        | AddBucket | LinkBucket | UnlinkBucket | AddQueue | LinkQueue | UnlinkQueue | AddWorker | AddJob | AddTopic | LinkTopic | UnlinkTopic)
+        | AddBucket | LinkBucket | UnlinkBucket | AddQueue | LinkQueue | UnlinkQueue | AddWorker | AddJob | AddTopic | LinkTopic | UnlinkTopic
+        | AddGateway | Route | Unroute | AddDomain | PointDomain | UnpointDomain)
 
 # Changing these would mean rewriting app code or migrating data: not an infra edit.
 _IMMUTABLE = {Kind.SERVICE: {"framework"}, Kind.DATABASE: {"engine"},
-              Kind.STATIC_SITE: {"framework"}, Kind.THIRD_PARTY: set(), Kind.CACHE: {"engine"}, Kind.BUCKET: set(), Kind.QUEUE: set(), Kind.WORKER: set(), Kind.JOB: set(), Kind.TOPIC: set()}
+              Kind.STATIC_SITE: {"framework"}, Kind.THIRD_PARTY: set(), Kind.CACHE: {"engine"}, Kind.BUCKET: set(), Kind.QUEUE: set(), Kind.WORKER: set(), Kind.JOB: set(), Kind.TOPIC: set(),
+              Kind.GATEWAY: set(), Kind.DOMAIN: {"dns_name"}}
 _SETTABLE = {Kind.SERVICE: {"exposure", "min_instances", "max_instances", "image"}, Kind.DATABASE: {"size"},
              Kind.STATIC_SITE: set(), Kind.THIRD_PARTY: set(), Kind.CACHE: {"size"}, Kind.BUCKET: set(), Kind.QUEUE: set(), Kind.WORKER: {"instances", "image"},
-             Kind.JOB: {"schedule", "image"}, Kind.TOPIC: set()}
+             Kind.JOB: {"schedule", "image"}, Kind.TOPIC: set(), Kind.GATEWAY: {"cdn"}, Kind.DOMAIN: set()}
 
 
 @dataclass
@@ -482,13 +530,21 @@ def _plan_set_stack(e: SetStack, graph: ConceptGraph, repo: Path, config: Config
         raise EditError("INVALID_VALUE", f"unknown {node.kind} props: {', '.join(sorted(unknown))}")
     props = {**node.props, **e.props}
     prov = _prov(config)
+    if node.kind is Kind.GATEWAY:
+        if not isinstance(props["cdn"], bool):
+            raise EditError("INVALID_VALUE", f"cdn={props['cdn']!r}: true or false")
+        docs = _Docs(repo)
+        _rewrite_gateway(docs, repo, config, graph, node, _gateway_state(graph, node, cdn=props["cdn"]))
+        expected = graph.copy()
+        expected.replace(Node.create(node.kind, node.name, props, node.source_refs))
+        return _Plan(docs.writes(), expected)
     rel, doc = _doc(repo, node)
 
     if node.kind is Kind.SERVICE:
         _check_choice("exposure", props["exposure"], EXPOSURES)
         _check_scaling(props["min_instances"], props["max_instances"])
         if "exposure" in e.props:
-            doc = prov.patch_exposure(doc, node.name, props["exposure"])
+            doc = prov.patch_exposure(doc, node.name, props["exposure"], _behind_gateway(graph, node.id))
         if "image" in e.props:
             _check_image(props["image"])
             doc = prov.patch_image(doc, node.name, props["image"])
@@ -550,7 +606,18 @@ def _plan_remove(e: Remove, graph: ConceptGraph, repo: Path, config: Config) -> 
     if users:
         raise EditError("IN_USE", f"{node.id} is used by {', '.join(r.source for r in users)}; remove those links first")
     rel = node.source_refs[0].path
-    if node.kind in APP_KINDS:
+    if node.kind is Kind.GATEWAY:
+        _rewrite_gateway(docs, repo, config, graph, node, None)  # its routes go with it
+        for route in graph.relations_from(node.id):
+            _set_gateway_access(docs, _prov(config), graph, route.target, behind=_behind_gateway(graph, route.target, but=node.id))
+    elif node.kind is Kind.DOMAIN:
+        for record in graph.relations_from(node.id):
+            gw = graph.get(record.target)
+            hosts = tuple(r.props["host"] for r in graph.relations_to(gw.id) if r.source != node.id)
+            _rewrite_gateway(docs, repo, config, graph, gw, _gateway_state(graph, gw, hosts=hosts))
+            docs.set(rel, prov.remove_record(docs.get(rel), node.name, gw.name))
+        docs.set(rel, prov.remove_domain(docs.get(rel), node.name))
+    elif node.kind in APP_KINDS:
         for link in graph.relations_from(node.id):
             kind, target = link.target.split(":", 1)
             if kind == Kind.BUCKET:
@@ -913,6 +980,170 @@ def _plan_unlink_topic(e: UnlinkTopic, graph: ConceptGraph, repo: Path, config: 
     return _Plan(docs.writes(), expected)
 
 
+# ---- edge: gateways and domains ---------------------------------------------------------
+
+_PATH = re.compile(r"^/([a-z0-9._~-]+(/[a-z0-9._~-]+)*)?$")  # "/" or "/a/b", lowercase, no trailing "/"
+_LABEL = r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"
+_SUBDOMAIN = re.compile(rf"^({_LABEL}(\.{_LABEL})*)?$")
+_DNS_NAME = re.compile(rf"^{_LABEL}(\.{_LABEL})+$")
+_ROUTABLE = (Kind.SERVICE, Kind.STATIC_SITE)  # what has a URL to send requests to
+
+
+def _check_supported(config: Config, kind: Kind) -> None:
+    if kind not in _prov(config).KINDS:
+        raise EditError("UNSUPPORTED_PROVIDER", f"a {kind} isn't supported on {config.provider} yet")
+
+
+def _gateway_state(graph: ConceptGraph, gw: Node, *, cdn: bool | None = None,
+                   routes: dict[str, str] | None = None, hosts: tuple[str, ...] | None = None) -> GatewayState:
+    """The gateway as the graph has it, with some parts replaced. routes: target id -> path."""
+    if routes is None:
+        routes = {r.target: r.props["path"] for r in graph.relations_from(gw.id) if r.kind == RelationKind.ROUTE}
+    if hosts is None:
+        hosts = tuple(r.props["host"] for r in graph.relations_to(gw.id) if r.kind == RelationKind.RECORD)
+    return GatewayState(gw.name, gw.props["cdn"] if cdn is None else cdn,
+                        tuple((path, *target.split(":", 1)) for target, path in routes.items()), hosts)
+
+
+def _rewrite_gateway(docs: _Docs, repo: Path, config: Config, graph: ConceptGraph, gw: Node,
+                     state: GatewayState | None) -> None:
+    """Write the gateway's file whole from `state` (None: delete it), unless it was changed by hand."""
+    prov = _prov(config)
+    rel = gw.source_refs[0].path
+    if docs.get(rel).text != prov.render_gateway(_gateway_state(graph, gw), config.region):
+        raise EditError("UNSUPPORTED_LAYOUT", f"{rel} was changed by hand: Common Ground writes it whole, "
+                        "so change the gateway in its code yourself")
+    docs.set(rel, HclDocument(prov.render_gateway(state, config.region) if state else ""))
+
+
+def _behind_gateway(graph: ConceptGraph, node_id: str, but: str | None = None) -> bool:
+    return any(r.kind == RelationKind.ROUTE and r.source != but for r in graph.relations_to(node_id))
+
+
+def _set_gateway_access(docs: _Docs, prov, graph: ConceptGraph, node_id: str, behind: bool) -> None:
+    """A service behind a gateway must let the load balancer in, even when it is internal."""
+    node = graph.get(node_id)
+    if node.kind is not Kind.SERVICE:
+        return
+    rel = node.source_refs[0].path
+    docs.set(rel, prov.patch_exposure(docs.get(rel), node.name, node.props["exposure"], behind))
+
+
+def _plan_add_gateway(e: AddGateway, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
+    _check_supported(config, Kind.GATEWAY)
+    _check_name(e.name)
+    _check_new(graph, f"{Kind.GATEWAY}:{e.name}")
+    prov = _prov(config)
+    rel = f"{config.paths.infra}/{prov.gateway_file(e.name)}"
+    _check_free(repo, rel)
+    writes: dict[str, str | None] = {}
+    _bootstrap(repo, config, writes)
+    writes[rel] = prov.render_gateway(GatewayState(e.name, e.cdn), config.region)
+    expected = graph.copy()
+    expected.add(Node.create(Kind.GATEWAY, e.name, {"cdn": e.cdn}, [SourceRef(rel, f"{prov.GATEWAY}.{e.name}")]))
+    return _Plan(writes, expected)
+
+
+def _routes(graph: ConceptGraph, gw: Node) -> dict[str, str]:
+    return {r.target: r.props["path"] for r in graph.relations_from(gw.id) if r.kind == RelationKind.ROUTE}
+
+
+def _check_default_route(routes: dict[str, str]) -> None:
+    if routes and "/" not in routes.values():
+        raise EditError("DEFAULT_ROUTE_NEEDED", "a gateway sends every path not routed elsewhere to its \"/\" route: "
+                        "route \"/\" first, and keep it while other routes exist")
+
+
+def _plan_route(e: Route, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
+    _check_supported(config, Kind.GATEWAY)
+    if e.target.split(":", 1)[0] not in _ROUTABLE:
+        raise EditError("INVALID_VALUE", f"{e.target}: a gateway routes to services and static sites")
+    if not _PATH.match(e.path):
+        raise EditError("INVALID_VALUE", f"path={e.path!r}: \"/\" or like \"/api\" (lowercase, no trailing /)")
+    gw = _existing(graph, f"{Kind.GATEWAY}:{e.gateway}")
+    target = _existing(graph, e.target)
+    routes = {t: p for t, p in _routes(graph, gw).items() if t != target.id}
+    if e.path in routes.values():
+        raise EditError("ALREADY_EXISTS", f"{gw.id} already routes {e.path} elsewhere")
+    routes[target.id] = e.path
+    _check_default_route(routes)
+    docs = _Docs(repo)
+    _rewrite_gateway(docs, repo, config, graph, gw, _gateway_state(graph, gw, routes=routes))
+    _set_gateway_access(docs, _prov(config), graph, target.id, behind=True)
+    expected = graph.copy()
+    expected.unlink(gw.id, target.id)
+    expected.link(Relation(RelationKind.ROUTE, gw.id, target.id, {"path": e.path}))
+    return _Plan(docs.writes(), expected)
+
+
+def _plan_unroute(e: Unroute, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
+    gw = _existing(graph, f"{Kind.GATEWAY}:{e.gateway}")
+    if not _relation(graph, RelationKind.ROUTE, gw.id, e.target):
+        raise EditError("NOT_LINKED", f"{gw.id} does not route to {e.target}")
+    routes = {t: p for t, p in _routes(graph, gw).items() if t != e.target}
+    _check_default_route(routes)
+    docs = _Docs(repo)
+    _rewrite_gateway(docs, repo, config, graph, gw, _gateway_state(graph, gw, routes=routes))
+    _set_gateway_access(docs, _prov(config), graph, e.target, behind=_behind_gateway(graph, e.target, but=gw.id))
+    expected = graph.copy()
+    expected.unlink(gw.id, e.target)
+    return _Plan(docs.writes(), expected)
+
+
+def _plan_add_domain(e: AddDomain, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
+    _check_supported(config, Kind.DOMAIN)
+    _check_name(e.name)
+    if not _DNS_NAME.match(e.dns_name):
+        raise EditError("INVALID_VALUE", f"dns_name={e.dns_name!r}: a lowercase domain like example.com")
+    _check_new(graph, f"{Kind.DOMAIN}:{e.name}")
+    prov = _prov(config)
+    rel = f"{config.paths.infra}/{prov.domain_file(e.name)}"
+    _check_free(repo, rel)
+    writes: dict[str, str | None] = {}
+    _bootstrap(repo, config, writes)
+    writes[rel] = prov.render_domain(e.name, e.dns_name)
+    expected = graph.copy()
+    expected.add(Node.create(Kind.DOMAIN, e.name, {"dns_name": e.dns_name}, [SourceRef(rel, f"{prov.DOMAIN}.{e.name}")]))
+    return _Plan(writes, expected)
+
+
+def _plan_point_domain(e: PointDomain, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
+    _check_supported(config, Kind.DOMAIN)
+    if not _SUBDOMAIN.match(e.subdomain):
+        raise EditError("INVALID_VALUE", f"subdomain={e.subdomain!r}: like www or api.eu, or empty for the domain itself")
+    domain = _existing(graph, f"{Kind.DOMAIN}:{e.domain}")
+    gw = _existing(graph, f"{Kind.GATEWAY}:{e.gateway}")
+    dns_name = domain.props["dns_name"]
+    host = f"{e.subdomain}.{dns_name}" if e.subdomain else dns_name
+    prov = _prov(config)
+    docs = _Docs(repo)
+    hosts = tuple(r.props["host"] for r in graph.relations_to(gw.id) if r.kind == RelationKind.RECORD and r.source != domain.id)
+    _rewrite_gateway(docs, repo, config, graph, gw, _gateway_state(graph, gw, hosts=(*hosts, host)))
+    rel = domain.source_refs[0].path
+    doc = prov.remove_record(docs.get(rel), domain.name, gw.name)
+    docs.set(rel, doc.append_block(prov.render_record(domain.name, gw.name, host)))
+    expected = graph.copy()
+    expected.unlink(domain.id, gw.id)
+    expected.link(Relation(RelationKind.RECORD, domain.id, gw.id, {"host": host}))
+    return _Plan(docs.writes(), expected)
+
+
+def _plan_unpoint_domain(e: UnpointDomain, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
+    domain = _existing(graph, f"{Kind.DOMAIN}:{e.domain}")
+    gw = _existing(graph, f"{Kind.GATEWAY}:{e.gateway}")
+    if not _relation(graph, RelationKind.RECORD, domain.id, gw.id):
+        raise EditError("NOT_LINKED", f"no name in {domain.id} points at {gw.id}")
+    prov = _prov(config)
+    docs = _Docs(repo)
+    hosts = tuple(r.props["host"] for r in graph.relations_to(gw.id) if r.kind == RelationKind.RECORD and r.source != domain.id)
+    _rewrite_gateway(docs, repo, config, graph, gw, _gateway_state(graph, gw, hosts=hosts))
+    rel = domain.source_refs[0].path
+    docs.set(rel, prov.remove_record(docs.get(rel), domain.name, gw.name))
+    expected = graph.copy()
+    expected.unlink(domain.id, gw.id)
+    return _Plan(docs.writes(), expected)
+
+
 # ---- workers ------------------------------------------------------------------------
 
 def _plan_add_worker(e: AddWorker, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
@@ -988,6 +1219,12 @@ _PLANNERS = {
     LinkQueue: _plan_link_queue,
     UnlinkQueue: _plan_unlink_queue,
     AddTopic: _plan_add_topic,
+    AddGateway: _plan_add_gateway,
+    Route: _plan_route,
+    Unroute: _plan_unroute,
+    AddDomain: _plan_add_domain,
+    PointDomain: _plan_point_domain,
+    UnpointDomain: _plan_unpoint_domain,
     LinkTopic: _plan_link_topic,
     UnlinkTopic: _plan_unlink_topic,
     AddWorker: _plan_add_worker,

@@ -8,7 +8,10 @@ from pathlib import Path
 
 from common_ground.concepts import ConceptGraph, Kind, Node, Relation, RelationKind, SourceRef
 from common_ground.config import Config
-from common_ground.providers import atlas
+from common_ground.providers import atlas, gcp_edge
+from common_ground.providers.gcp_edge import (DOMAIN, GATEWAY, domain_file, gateway_file,  # noqa: F401  (provider API)
+                                              remove_domain, remove_record, render_domain, render_gateway,
+                                              render_record)
 from common_ground.providers.common import (EnvVar, add_app_relations, app_id, add_bucket_links, add_cache_links, add_queue_links,
                                             bucket_env, env_prefix, env_refs,
                                             config_keys, secret_env,
@@ -26,6 +29,7 @@ OBJECT = "google_storage_bucket_object"
 SECRET = "google_secret_manager_secret"
 CACHE = "google_redis_instance"
 TF_PROVIDER = "google"
+KINDS = frozenset(Kind)  # every concept
 
 _INTERNAL_INGRESS = {"INGRESS_TRAFFIC_INTERNAL_ONLY", "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"}
 # Cloud Run defaults when the scaling block is absent.
@@ -182,6 +186,7 @@ def to_graph(resources: list[Resource], locals_: dict, repo: Path, config: Confi
     configs = _add_sites(graph, resources, locals_, repo, config)
     secrets = {r.label: SourceRef(r.path, r.address) for r in resources if r.type == SECRET}
     add_app_relations(graph, envs, configs, SERVICE, secrets)
+    gcp_edge.add_edge(graph, resources)
     return graph
 
 
@@ -331,8 +336,10 @@ def _member(resources: list[Resource], app: str) -> str:
     return f'"serviceAccount:${{{rtype}.{app}.{template}.service_account}}"'
 
 
-def patch_exposure(doc, name: str, exposure: str):
-    return doc.set_attribute(_app(doc, name), "ingress", f'"{INGRESS[exposure]}"')
+def patch_exposure(doc, name: str, exposure: str, behind_gateway: bool = False):
+    # an internal service behind a gateway lets the load balancer in, and nothing else from outside
+    ingress = "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER" if exposure == "internal" and behind_gateway else INGRESS[exposure]
+    return doc.set_attribute(_app(doc, name), "ingress", f'"{ingress}"')
 
 
 def patch_scaling(doc, name: str, min_instances: int | None, max_instances: int | None):

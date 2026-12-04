@@ -217,3 +217,13 @@ def add_queue_links(graph: ConceptGraph, links: dict[str, dict[str, tuple[str, l
 
 
 TOPIC_MODES = ("publish", "subscribe")
+
+
+@dataclass(frozen=True)
+class GatewayState:
+    """Everything a gateway's code is written from: providers render it, edits.py builds it from the graph."""
+
+    name: str
+    cdn: bool
+    routes: tuple[tuple[str, str, str], ...] = ()  # (path, target kind, target name)
+    hosts: tuple[str, ...] = ()  # names pointing at it

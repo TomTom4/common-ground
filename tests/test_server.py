@@ -59,8 +59,16 @@ class TestApi:
 
     def test_config_endpoint(self, repo, static):
         r = client(repo, static).get("/api/config")
-        assert r.json() == {"repo": repo.name, "provider": "gcp", "region": "europe-west1",
-                            "placeholder_image": "us-docker.pkg.dev/cloudrun/container/hello"}
+        body = r.json()
+        kinds = body.pop("kinds")
+        assert body == {"repo": repo.name, "provider": "gcp", "region": "europe-west1",
+                        "placeholder_image": "us-docker.pkg.dev/cloudrun/container/hello"}
+        assert {"service", "gateway", "domain"} <= set(kinds)  # the concepts this cloud supports
+
+    def test_config_lists_only_what_the_cloud_supports(self, tmp_path, static):
+        (tmp_path / "common-ground.toml").write_text('provider = "aws"\n')
+        kinds = client(tmp_path, static).get("/api/config").json()["kinds"]
+        assert "service" in kinds and "gateway" not in kinds and "domain" not in kinds
 
     def test_unknown_api_route_is_404_not_index(self, repo, static):
         assert client(repo, static).get("/api/nope").status_code == 404

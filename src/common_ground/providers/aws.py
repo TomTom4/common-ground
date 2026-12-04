@@ -23,6 +23,7 @@ from common_ground.stack import detect_framework, detect_site_framework, detect_
 from common_ground.terraform import Resource, block, unquote
 
 SERVICE = "aws_ecs_service"
+KINDS = frozenset(Kind) - {Kind.GATEWAY, Kind.DOMAIN}  # no edge yet
 TASK = "aws_ecs_task_definition"
 SCALING = "aws_appautoscaling_target"
 DATABASE = "aws_db_instance"
@@ -327,7 +328,7 @@ resource "{DATABASE}" "{name}" {{
 
 # ---- patching (edits on existing code) ------------------------------------
 
-def patch_exposure(doc, name: str, exposure: str):
+def patch_exposure(doc, name: str, exposure: str, behind_gateway: bool = False):
     return doc.set_attribute(("resource", SERVICE, name, "network_configuration"), "assign_public_ip",
                              "true" if exposure == "public" else "false")
 

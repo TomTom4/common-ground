@@ -47,6 +47,12 @@ EDIT_OPS = {
     "add_topic": edits.AddTopic,
     "link_topic": edits.LinkTopic,
     "unlink_topic": edits.UnlinkTopic,
+    "add_gateway": edits.AddGateway,
+    "route": edits.Route,
+    "unroute": edits.Unroute,
+    "add_domain": edits.AddDomain,
+    "point_domain": edits.PointDomain,
+    "unpoint_domain": edits.UnpointDomain,
 }
 
 
@@ -199,11 +205,13 @@ def create_app(
         return {"status": "replied"}
 
     @app.get("/api/config")
-    def config() -> dict[str, str]:
+    def config() -> dict[str, Any]:
         c = load(repo)
         return {"repo": repo.resolve().name, "provider": str(c.provider), "region": c.region,
                 # what a service runs until it gets its own image: the UI flags it
-                "placeholder_image": providers.get(c.provider).PLACEHOLDER_IMAGE}
+                "placeholder_image": providers.get(c.provider).PLACEHOLDER_IMAGE,
+                # the concepts this cloud supports: the UI offers only those
+                "kinds": sorted(providers.get(c.provider).KINDS)}
 
     @app.get("/api/{rest:path}")
     def api_not_found(rest: str) -> JSONResponse:

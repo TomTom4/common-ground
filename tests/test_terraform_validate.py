@@ -12,7 +12,8 @@ import pytest
 
 from common_ground.config import CONFIG_FILE
 from common_ground.edits import (AddBucket, AddCache, AddDatabase, AddQueue, AddService, AddStaticSite, AddWorker, AddJob, Call, Link,
-                                 LinkBucket, LinkCache, LinkQueue, UseThirdParty, AddTopic, LinkTopic, apply)
+                                 LinkBucket, LinkCache, LinkQueue, UseThirdParty, AddTopic, LinkTopic, AddGateway, Route, AddDomain,
+                                 PointDomain, apply)
 
 pytestmark = pytest.mark.skipif(
     not (os.environ.get("CG_TF_VALIDATE") and shutil.which("terraform")),
@@ -65,7 +66,15 @@ def test_every_concept_validates(provider, tmp_path):
         LinkTopic("mailer", "orders", mode="subscribe"),
         LinkTopic("indexer", "orders", mode="subscribe"),
         LinkTopic("report", "orders", mode="publish"),
-    ]:
+    ] + ([  # the edge: GCP only for now
+        AddGateway("front", cdn=True),
+        Route("front", "static_site:web"),
+        Route("front", "service:api", path="/api"),
+        Route("front", "service:mailer", path="/mail/hooks"),
+        AddDomain("shop", dns_name="example.com"),
+        PointDomain("shop", "front", subdomain="www"),
+        AddGateway("plain"),  # no route yet, no name: just its address
+    ] if provider == "gcp" else []):
         apply(tmp_path, edit)
     init = terraform(tmp_path, "init", "-backend=false", "-input=false")
     assert init.returncode == 0, init.stdout + init.stderr

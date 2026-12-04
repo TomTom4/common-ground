@@ -24,6 +24,8 @@ class Kind(StrEnum):
     QUEUE = "queue"  # messages, each handled by one consumer (Pub/Sub, SQS)
     JOB = "job"  # app that runs to completion, on demand or on a schedule (cron)
     TOPIC = "topic"  # messages, each copied to every subscriber (fan-out: Pub/Sub, SNS)
+    GATEWAY = "gateway"  # one public address in front of apps and sites: routes paths, may cache (CDN)
+    DOMAIN = "domain"  # a DNS zone (example.com): its names point at gateways
 
 
 _LEVEL: dict[Kind, int] = {
@@ -37,6 +39,8 @@ _LEVEL: dict[Kind, int] = {
     Kind.WORKER: 1,
     Kind.JOB: 1,
     Kind.TOPIC: 1,
+    Kind.GATEWAY: 1,
+    Kind.DOMAIN: 1,
 }
 
 
@@ -44,6 +48,8 @@ class RelationKind(StrEnum):
     LINK = "link"  # service -> database (props: access) or -> cache (props: env)
     CALL = "call"  # service or static site -> service, props: env (the vars holding its URL)
     USE = "use"  # service -> third party, props: env, secret (any of them from the vault)
+    ROUTE = "route"  # gateway -> service or static site, props: path ("/" = everything not routed elsewhere)
+    RECORD = "record"  # domain -> gateway, props: host (the name that points at it)
 
 
 class UnknownNode(KeyError):
