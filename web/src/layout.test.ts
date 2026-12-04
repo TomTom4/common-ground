@@ -137,6 +137,19 @@ const segments = (laid: Laid) =>
   laid.edges.flatMap((e) => e.data!.points.slice(1).map((b, i) => ({ edge: e.id, a: e.data!.points[i], b })));
 
 /** Every link and label is tidy: orthogonal, around cards, never on top of another link or label. */
+/** Pairs of links that cross: a vertical stretch of one cuts a horizontal stretch of the other. */
+function crossings(laid: Laid): string[] {
+  const segs = segments(laid);
+  const out = new Set<string>();
+  for (const v of segs) for (const h of segs) {
+    if (v.edge === h.edge || v.a.x !== v.b.x || h.a.y !== h.b.y || v.a.y === v.b.y) continue;
+    const x = v.a.x, y = h.a.y;
+    const inside = (p: number, q: number, r: number) => Math.min(q, r) < p && p < Math.max(q, r);
+    if (inside(x, h.a.x, h.b.x) && inside(y, v.a.y, v.b.y)) out.add([v.edge, h.edge].sort().join(" x "));
+  }
+  return [...out];
+}
+
 function expectTidy(laid: Laid) {
   const cards = cardsOf(laid);
   for (const { edge, a, b } of segments(laid)) {
@@ -148,14 +161,14 @@ function expectTidy(laid: Laid) {
       expect(crosses, `${edge} crosses ${c.id}`).toBe(false);
     }
   }
-  // two links never share a stretch of line (they may cross)
+  // two links never run on, next to, or end to end with each other: parallel stretches stay 8px apart
   const segs = segments(laid);
+  const overlap = (p: number, q: number, r: number, u: number) => Math.min(Math.max(p, q), Math.max(r, u)) - Math.max(Math.min(p, q), Math.min(r, u)) > -8;
   for (const s of segs) for (const t of segs) {
     if (s.edge >= t.edge) continue;
-    const overlap = (p: number, q: number, r: number, u: number) => Math.min(Math.max(p, q), Math.max(r, u)) - Math.max(Math.min(p, q), Math.min(r, u)) > 1;
-    const shared = (s.a.x === s.b.x && t.a.x === t.b.x && s.a.x === t.a.x && overlap(s.a.y, s.b.y, t.a.y, t.b.y)) ||
-      (s.a.y === s.b.y && t.a.y === t.b.y && s.a.y === t.a.y && overlap(s.a.x, s.b.x, t.a.x, t.b.x));
-    expect(shared, `${s.edge} runs on ${t.edge}`).toBe(false);
+    const close = (s.a.x === s.b.x && t.a.x === t.b.x && Math.abs(s.a.x - t.a.x) < 8 && overlap(s.a.y, s.b.y, t.a.y, t.b.y)) ||
+      (s.a.y === s.b.y && t.a.y === t.b.y && Math.abs(s.a.y - t.a.y) < 8 && overlap(s.a.x, s.b.x, t.a.x, t.b.x));
+    expect(close, `${s.edge} runs next to ${t.edge}`).toBe(false);
   }
   const labels = laid.edges.map((e) => ({ id: e.id, l: e.data!.label!, pts: e.data!.points }));
   for (const { id, l, pts } of labels) {
@@ -301,4 +314,57 @@ test("an empty graph lays out to nothing", async () => {
 
 test("a job sits with the apps", () => {
   expect(zoneOf(node("job", "report"))).toBe("apps");
+});
+
+// A real repo (test_archi): a crossing-free drawing exists, so the canvas must find it.
+const ARCHI: Graph = {
+  level: 1,
+  nodes: [
+    node("static_site", "landing"), node("service", "todolist", { exposure: "public" }),
+    node("service", "billings", { exposure: "internal" }), node("cache", "cache"), node("database", "main"),
+    node("third_party", "tantor"),
+  ],
+  relations: [
+    rel("call", "static_site:landing", "service:todolist", { env: ["TODOLIST_URL"] }),
+    rel("call", "service:todolist", "service:billings", { env: ["BILLINGS_URL"] }),
+    rel("link", "service:todolist", "cache:cache", { env: ["REDIS_URL"] }),
+    rel("link", "service:todolist", "database:main", { access: "rw" }),
+    rel("link", "service:billings", "database:main", { access: "rw" }),
+    rel("use", "service:todolist", "third_party:tantor", { env: ["TANTOR_API_KEY"], secret: true }),
+  ],
+};
+
+test("no link crosses another when a drawing without crossings exists", async () => {
+  const laid = await layoutGraph(ARCHI);
+  expectTidy(laid);
+  expect(crossings(laid)).toEqual([]);
+});
+
+test("the big graph: tidy, and no more crossings than the grid forces", async () => {
+  const laid = await layoutGraph(BIG);
+  expectTidy(laid);
+  expect(crossings(laid).length).toBeLessThanOrEqual(11); // was 16 before links looked for paths around
+});
+
+test("a link to a third party goes round the middle rather than cross the links under its card", async () => {
+  const g: Graph = {
+    level: 1,
+    nodes: [
+      node("service", "api", { exposure: "public" }), node("service", "billing", { exposure: "internal" }),
+      node("service", "ledger", { exposure: "internal" }), node("database", "main"), node("database", "audit"),
+      node("third_party", "stripe"),
+    ],
+    relations: [
+      rel("call", "service:api", "service:billing", { env: ["BILLING_URL"] }),
+      rel("call", "service:api", "service:ledger", { env: ["LEDGER_URL"] }),
+      rel("link", "service:api", "database:audit", { access: "rw" }),
+      rel("link", "service:ledger", "database:main", { access: "rw" }),
+      rel("link", "service:ledger", "database:audit", { access: "rw" }),
+      rel("use", "service:billing", "third_party:stripe", { env: ["STRIPE_API_KEY"], secret: true }),
+      rel("link", "service:billing", "database:main", { access: "rw" }),
+    ],
+  };
+  const laid = await layoutGraph(g);
+  expectTidy(laid);
+  expect(crossings(laid)).toEqual([]);
 });
