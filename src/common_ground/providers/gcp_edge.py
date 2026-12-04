@@ -10,7 +10,7 @@ import json
 import re
 
 from common_ground.concepts import ConceptGraph, Kind, Node, Relation, RelationKind, SourceRef
-from common_ground.providers.common import GatewayState
+from common_ground.providers.common import ApiGatewayState, Companion, GatewayState
 from common_ground.terraform import Resource, unquote
 
 SERVICE = "google_cloud_run_v2_service"
@@ -52,8 +52,9 @@ def _ref(text: object, rtype: str) -> str | None:
 
 # ---- reading ---------------------------------------------------------------------------
 
-def add_edge(graph: ConceptGraph, resources: list[Resource]) -> None:
+def add_edge(graph: ConceptGraph, resources: list[Resource], locals_: dict | None = None) -> None:
     by_key = {(r.type, r.label): r for r in resources}
+    locals_ = locals_ or {}
     for r in resources:
         if r.type == ADDRESS and _labels(r).get("common-ground") == "gateway":
             graph.add(Node.create(Kind.GATEWAY, r.label, {"cdn": _labels(r).get("cdn") == "on"}, [SourceRef(r.path, r.address)]))
@@ -86,6 +87,23 @@ def add_edge(graph: ConceptGraph, resources: list[Resource]) -> None:
         for t, path in sorted(routes.items(), key=lambda kv: kv[1]):
             if t and graph.has(t):
                 graph.link(Relation(RelationKind.ROUTE, gw.id, t, {"path": path}))
+
+    # API gateways: what they expose is in their locals
+    local = lambda name: locals_.get(name, (None, ""))[0]  # noqa: E731
+    for r in resources:
+        if r.type != API:
+            continue
+        n = r.label
+        quota = local(f"{n}_api_quota")
+        graph.add(Node.create(Kind.API_GATEWAY, n, {"keys": local(f"{n}_api_keys") in (True, "true"),
+                                                    "quota": int(quota) if quota is not None else 0},
+                              [SourceRef(r.path, r.address)]))
+        routes = local(f"{n}_api_routes")
+        for path, value in sorted((routes if isinstance(routes, dict) else {}).items()):
+            service = _ref(value, SERVICE)
+            if service and graph.has(f"{Kind.SERVICE}:{service}"):
+                graph.link(Relation(RelationKind.ROUTE, f"{Kind.API_GATEWAY}:{n}", f"{Kind.SERVICE}:{service}",
+                                    {"path": unquote(path)}))
 
     for r in resources:
         if r.type != RECORD:
@@ -248,3 +266,175 @@ def remove_record(doc, domain: str, gateway: str):
 
 def remove_domain(doc, name: str):
     return doc.remove_block(("resource", ZONE, name))
+
+
+# ---- API gateways (API Gateway: keys, quotas), written whole ------------------------------
+
+API = "google_api_gateway_api"
+API_CONFIG = "google_api_gateway_api_config"
+API_GATEWAY_RESOURCE = "google_api_gateway_gateway"
+SERVICE_ACCOUNT = "google_service_account"
+RUN_INVOKER = "google_cloud_run_v2_service_iam_member"
+PROJECT_SERVICE = "google_project_service"
+
+API_GATEWAY = API  # the API gateway concept is read from its API
+
+
+def api_gateway_file(name: str) -> str:
+    return f"{name}_api_gateway.tf"
+
+
+def _account_id(name: str) -> str:
+    return f"{name[:24].rstrip('-')}-apigw"  # 6 to 30 characters
+
+
+def render_api_gateway(state: ApiGatewayState, region: str) -> str:
+    n = state.name
+    keys = [(f'"{path}"', service) for path, service in sorted(state.routes)]
+    width = max((len(k) for k, _ in keys), default=0)  # aligned, as terraform fmt does
+    routes = "".join(f"    {k:<{width}} = {SERVICE}.{service}.uri\n" for k, service in keys)
+    parts = [f'''\
+# API gateway: the public face of your APIs, with API keys and quotas.
+# Common Ground writes this file whole from the canvas: change it there, not here.
+resource "{API}" "{n}" {{
+  provider = google-beta
+  api_id   = "{n}"
+}}
+
+locals {{
+  # what the API gateway exposes: path -> the service behind it
+  {n}_api_routes = {{{"\n" + routes + "  " if routes else ""}}}
+  # callers need an API key (?key=...)
+  {n}_api_keys = {"true" if state.keys else "false"}
+  # requests per minute for each key; 0 = no limit
+  {n}_api_quota = {state.quota}
+}}
+''']
+    if not state.routes:
+        return "\n".join(parts)
+    security = "\n                security           = [{ api_key = [] }]" if state.keys else ""
+    quota_cost = "\n                \"x-google-quota\"   = { metricCosts = { requests = 1 } }" if state.quota else ""
+    definitions = ("\n        securityDefinitions = { api_key = { type = \"apiKey\", name = \"key\", in = \"query\" } }"
+                   if state.keys else "")
+    management = (f'''
+        "x-google-management" = {{
+          metrics = [{{ name = "requests", displayName = "Requests", valueType = "INT64", metricKind = "DELTA" }}]
+          quota = {{
+            limits = [{{ name = "requests-per-minute", metric = "requests", unit = "1/min/{{project}}", values = {{ STANDARD = local.{n}_api_quota }} }}]
+          }}
+        }}''' if state.quota else "")
+    parts.append(f'''\
+# The gateway calls the services behind it as this account.
+resource "{SERVICE_ACCOUNT}" "{n}_api" {{
+  account_id   = "{_account_id(n)}"
+  display_name = "API gateway {n}"
+}}
+''')
+    parts.append(f'''\
+resource "{API_CONFIG}" "{n}" {{
+  provider             = google-beta
+  api                  = {API}.{n}.api_id
+  api_config_id_prefix = "{n}-"
+
+  openapi_documents {{
+    document {{
+      path = "openapi.yaml"
+      contents = base64encode(yamlencode({{
+        swagger  = "2.0"
+        info     = {{ title = "{n}", version = "1.0.0" }}
+        schemes  = ["https"]
+        produces = ["application/json"]
+        paths = merge([
+          for path, uri in local.{n}_api_routes : {{
+            for p in [path, path == "/" ? "/{{rest=**}}" : "${{path}}/{{rest=**}}"] : p => {{
+              for method in ["get", "post", "put", "patch", "delete"] : method => {{
+                operationId        = "${{method}}${{replace(p, "/[^A-Za-z0-9]+/", "_")}}"
+                "x-google-backend" = {{ address = uri, path_translation = "APPEND_PATH_TO_ADDRESS" }}{security}{quota_cost}
+                responses          = {{ "200" = {{ description = "OK" }} }}
+              }}
+            }}
+          }}
+        ]...){definitions}{management}
+      }}))
+    }}
+  }}
+
+  gateway_config {{
+    backend_config {{
+      google_service_account = {SERVICE_ACCOUNT}.{n}_api.email
+    }}
+  }}
+
+  lifecycle {{
+    create_before_destroy = true
+  }}
+}}
+''')
+    parts.append(f'''\
+resource "{API_GATEWAY_RESOURCE}" "{n}" {{
+  provider   = google-beta
+  region     = "{region}"
+  gateway_id = "{n}"
+  api_config = {API_CONFIG}.{n}.id
+}}
+''')
+    for _, service in sorted(state.routes, key=lambda r: r[1]):
+        parts.append(f'''\
+# Only the gateway may call {service}.
+resource "{RUN_INVOKER}" "{n}_{service}" {{
+  name     = {SERVICE}.{service}.name
+  location = {SERVICE}.{service}.location
+  role     = "roles/run.invoker"
+  member   = "serviceAccount:${{{SERVICE_ACCOUNT}.{n}_api.email}}"
+}}
+''')
+    if state.keys:
+        parts.append(f'''\
+# API keys work once the API's own service is on in the project.
+resource "{PROJECT_SERVICE}" "{n}" {{
+  service = {API}.{n}.managed_service
+}}
+''')
+    return "\n".join(parts)
+
+
+# ---- Google's beta provider: some products (API Gateway) are only there --------------------
+
+BETA_FILE = "google_beta.tf"
+_BETA_REQUIRED = '''{
+      source  = "hashicorp/google-beta"
+      version = "~> 6.0"
+    }'''
+
+
+def _render_beta(region: str, with_requirement: bool) -> str:
+    provider = f'''\
+# Some Google Cloud products (API Gateway) are only in Google's beta provider.
+provider "google-beta" {{
+  project = var.project
+  region  = "{region}"
+}}
+'''
+    if not with_requirement:
+        return provider
+    return f'''\
+terraform {{
+  required_providers {{
+    google-beta = {_BETA_REQUIRED}
+  }}
+}}
+
+{provider}'''
+
+
+BETA = Companion(
+    file=BETA_FILE,
+    render=_render_beta,
+    require=lambda doc: doc.set_attribute(("terraform", "required_providers"), "google-beta", _BETA_REQUIRED),
+    unrequire=lambda doc: doc.remove_attribute(("terraform", "required_providers"), "google-beta"),
+)
+
+
+def companion(kind: Kind) -> Companion | None:
+    """The extra Terraform provider a concept needs, if any."""
+    return BETA if kind is Kind.API_GATEWAY else None

@@ -143,3 +143,87 @@ def test_a_hand_edited_gateway_file_is_not_rewritten(gcp):
 def test_other_clouds_refuse_them_for_now(tmp_path, edit):
     (tmp_path / CONFIG_FILE).write_text('provider = "aws"\n')
     assert refused(tmp_path, edit) == "UNSUPPORTED_PROVIDER"
+
+
+# ---- API gateway (keys, quotas) ---------------------------------------------------------
+
+from common_ground.edits import AddApiGateway  # noqa: E402
+
+
+def labels(repo, service="api"):
+    text = (repo / "infra" / f"{service}.tf").read_text()
+    return '"common-ground-exposure" = "internal"' in text
+
+
+def test_api_gateway_scenario(gcp):
+    apply(gcp, AddService("api", framework="fastapi"))  # internal
+    apply(gcp, AddService("shop", framework="fastapi", exposure="public"))
+    apply(gcp, AddApiGateway("public-api"))
+    node = extract(gcp).get("api_gateway:public-api")
+    assert node.props == {"keys": True, "quota": 0}  # an API gateway asks for keys unless told not to
+    assert node.source_refs[0].address == "google_api_gateway_api.public-api"
+    text = infra_text(gcp)
+    assert 'provider "google-beta"' in text and 'source  = "hashicorp/google-beta"' in text  # API Gateway is beta-only
+    fmt_clean(gcp)
+
+    apply(gcp, Route("public-api", "service:api", path="/orders"))
+    apply(gcp, Route("public-api", "service:shop", path="/shop"))
+    rels = relations(gcp)
+    assert rels[("route", "api_gateway:public-api", "service:api")] == {"path": "/orders"}
+    assert rels[("route", "api_gateway:public-api", "service:shop")] == {"path": "/shop"}
+    # the API gateway calls from outside the network: the internal service opens its ingress, but only the
+    # gateway's service account may call it, and it still reads as internal
+    assert extract(gcp).get("service:api").props["exposure"] == "internal"
+    assert ingress(gcp) == "INGRESS_TRAFFIC_ALL" and labels(gcp)
+    assert "roles/run.invoker" in infra_text(gcp)
+    fmt_clean(gcp)
+
+    apply(gcp, SetStack("api_gateway:public-api", {"quota": 600}))
+    assert extract(gcp).get("api_gateway:public-api").props == {"keys": True, "quota": 600}
+    assert "STANDARD = local.public-api_api_quota" in infra_text(gcp)
+    assert refused(gcp, SetStack("api_gateway:public-api", {"keys": False})) == "INVALID_VALUE"  # a quota counts per key
+    apply(gcp, SetStack("api_gateway:public-api", {"keys": False, "quota": 0}))
+    assert extract(gcp).get("api_gateway:public-api").props == {"keys": False, "quota": 0}
+    fmt_clean(gcp)
+
+    assert refused(gcp, Remove("service:api")) == "IN_USE"
+    apply(gcp, Unroute("public-api", "service:api"))
+    assert ingress(gcp) == "INGRESS_TRAFFIC_INTERNAL_ONLY" and not labels(gcp)
+    apply(gcp, Remove("api_gateway:public-api"))  # its routes go with it
+    assert relations(gcp) == {}
+    text = infra_text(gcp)
+    assert "google-beta" not in text  # the last API gateway takes the beta provider with it
+    for node_id in ("service:api", "service:shop"):
+        apply(gcp, Remove(node_id))
+    assert sorted(p.name for p in (gcp / "infra").iterdir()) == ["providers.tf"]
+
+
+@pytest.mark.parametrize("edit, code", [
+    (AddApiGateway("Bad Name"), "INVALID_NAME"),
+    (AddApiGateway("front"), "ALREADY_EXISTS"),  # gateways and API gateways share names
+    (AddApiGateway("api2", quota=10, keys=False), "INVALID_VALUE"),
+    (AddApiGateway("api2", quota=-1), "INVALID_VALUE"),
+    (Route("pub", "static_site:web"), "INVALID_VALUE"),  # an API gateway fronts services only
+    (Route("pub", "service:api", path="/v1/"), "INVALID_VALUE"),
+    (PointDomain("shop", "pub"), "UNKNOWN_NODE"),  # a name points at a gateway, not (yet) an API gateway
+])
+def test_api_gateway_refusals(gcp, edit, code):
+    apply(gcp, AddService("api", framework="fastapi"))
+    apply(gcp, AddStaticSite("web", framework="react"))
+    apply(gcp, AddGateway("front"))
+    apply(gcp, AddApiGateway("pub"))
+    apply(gcp, AddDomain("shop", dns_name="example.com"))
+    assert refused(gcp, edit) == code
+
+
+def test_an_api_gateway_path_routes_to_one_service(gcp):
+    apply(gcp, AddService("api", framework="fastapi"))
+    apply(gcp, AddService("admin", framework="fastapi"))
+    apply(gcp, AddApiGateway("pub"))
+    apply(gcp, Route("pub", "service:api", path="/v1"))
+    assert refused(gcp, Route("pub", "service:admin", path="/v1")) == "ALREADY_EXISTS"
+
+
+def test_aws_refuses_api_gateways_for_now(tmp_path):
+    (tmp_path / CONFIG_FILE).write_text('provider = "aws"\n')
+    assert refused(tmp_path, AddApiGateway("pub")) == "UNSUPPORTED_PROVIDER"

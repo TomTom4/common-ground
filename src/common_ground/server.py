@@ -53,6 +53,7 @@ EDIT_OPS = {
     "add_domain": edits.AddDomain,
     "point_domain": edits.PointDomain,
     "unpoint_domain": edits.UnpointDomain,
+    "add_api_gateway": edits.AddApiGateway,
 }
 
 

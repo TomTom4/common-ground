@@ -26,6 +26,7 @@ class Kind(StrEnum):
     TOPIC = "topic"  # messages, each copied to every subscriber (fan-out: Pub/Sub, SNS)
     GATEWAY = "gateway"  # one public address in front of apps and sites: routes paths, may cache (CDN)
     DOMAIN = "domain"  # a DNS zone (example.com): its names point at gateways
+    API_GATEWAY = "api_gateway"  # the public face of APIs: API keys, quotas; routes paths to services
 
 
 _LEVEL: dict[Kind, int] = {
@@ -41,6 +42,7 @@ _LEVEL: dict[Kind, int] = {
     Kind.TOPIC: 1,
     Kind.GATEWAY: 1,
     Kind.DOMAIN: 1,
+    Kind.API_GATEWAY: 1,
 }
 
 
@@ -48,7 +50,7 @@ class RelationKind(StrEnum):
     LINK = "link"  # service -> database (props: access) or -> cache (props: env)
     CALL = "call"  # service or static site -> service, props: env (the vars holding its URL)
     USE = "use"  # service -> third party, props: env, secret (any of them from the vault)
-    ROUTE = "route"  # gateway -> service or static site, props: path ("/" = everything not routed elsewhere)
+    ROUTE = "route"  # gateway (or API gateway) -> service or static site, props: path ("/" = everything not routed elsewhere)
     RECORD = "record"  # domain -> gateway, props: host (the name that points at it)
 
 

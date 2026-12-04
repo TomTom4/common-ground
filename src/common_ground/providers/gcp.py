@@ -9,13 +9,14 @@ from pathlib import Path
 from common_ground.concepts import ConceptGraph, Kind, Node, Relation, RelationKind, SourceRef
 from common_ground.config import Config
 from common_ground.providers import atlas, gcp_edge
-from common_ground.providers.gcp_edge import (DOMAIN, GATEWAY, domain_file, gateway_file,  # noqa: F401  (provider API)
-                                              remove_domain, remove_record, render_domain, render_gateway,
-                                              render_record)
+from common_ground.providers.gcp_edge import (API_GATEWAY, DOMAIN, GATEWAY, api_gateway_file,  # noqa: F401  (provider API)
+                                              companion, domain_file, gateway_file, remove_domain, remove_record,
+                                              render_api_gateway, render_domain, render_gateway, render_record)
 from common_ground.providers.common import (EnvVar, add_app_relations, app_id, add_bucket_links, add_cache_links, add_queue_links,
                                             bucket_env, env_prefix, env_refs,
                                             config_keys, secret_env,
                                             secret_label, site_config_local, url_env)
+from common_ground.hcl_patch import PatchError
 from common_ground.stack import detect_framework, detect_site_framework, detect_ui
 from common_ground.terraform import Resource, block, unquote
 
@@ -36,6 +37,16 @@ _INTERNAL_INGRESS = {"INGRESS_TRAFFIC_INTERNAL_ONLY", "INGRESS_TRAFFIC_INTERNAL_
 _DEFAULT_MIN, _DEFAULT_MAX = 0, 100
 
 
+# An internal service behind an API gateway must take traffic from outside (only the gateway may call it):
+# this label keeps it internal on the canvas.
+EXPOSURE_LABEL = '"common-ground-exposure"'
+
+
+def _labelled_internal(r: Resource) -> bool:
+    labels = r.body.get("labels", {})
+    return isinstance(labels, dict) and unquote(labels.get(EXPOSURE_LABEL, labels.get("common-ground-exposure", ""))) == "internal"
+
+
 def _service(r: Resource, repo: Path, config: Config) -> Node:
     scaling = block(r.body, "template", "scaling")
     ingress = unquote(r.body.get("ingress", '"INGRESS_TRAFFIC_ALL"'))
@@ -44,7 +55,7 @@ def _service(r: Resource, repo: Path, config: Config) -> Node:
         r.label,
         {
             "framework": detect_framework(repo / config.paths.services / r.label),
-            "exposure": "internal" if ingress in _INTERNAL_INGRESS else "public",
+            "exposure": "internal" if ingress in _INTERNAL_INGRESS or _labelled_internal(r) else "public",
             "min_instances": int(scaling.get("min_instance_count", _DEFAULT_MIN)),
             "max_instances": int(scaling.get("max_instance_count", _DEFAULT_MAX)),
             "ui": detect_ui(repo / config.paths.services / r.label),
@@ -186,7 +197,7 @@ def to_graph(resources: list[Resource], locals_: dict, repo: Path, config: Confi
     configs = _add_sites(graph, resources, locals_, repo, config)
     secrets = {r.label: SourceRef(r.path, r.address) for r in resources if r.type == SECRET}
     add_app_relations(graph, envs, configs, SERVICE, secrets)
-    gcp_edge.add_edge(graph, resources)
+    gcp_edge.add_edge(graph, resources, locals_)
     return graph
 
 
@@ -336,10 +347,38 @@ def _member(resources: list[Resource], app: str) -> str:
     return f'"serviceAccount:${{{rtype}.{app}.{template}.service_account}}"'
 
 
-def patch_exposure(doc, name: str, exposure: str, behind_gateway: bool = False):
-    # an internal service behind a gateway lets the load balancer in, and nothing else from outside
-    ingress = "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER" if exposure == "internal" and behind_gateway else INGRESS[exposure]
-    return doc.set_attribute(_app(doc, name), "ingress", f'"{ingress}"')
+def patch_exposure(doc, name: str, exposure: str, behind_gateway: bool = False, behind_api: bool = False):
+    """An internal service behind a gateway lets the load balancer in, and nothing else from outside. Behind an
+    API gateway it takes traffic from anywhere (only the gateway may call it) and a label keeps it internal."""
+    internal = exposure == "internal"
+    if internal and behind_api:
+        ingress = "INGRESS_TRAFFIC_ALL"
+    elif internal and behind_gateway:
+        ingress = "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"
+    else:
+        ingress = INGRESS[exposure]
+    path = _app(doc, name)
+    doc = doc.set_attribute(path, "ingress", f'"{ingress}"')
+    return _exposure_label(doc, path, internal and behind_api)
+
+
+def _exposure_label(doc, path, on: bool):
+    try:
+        doc._object(path, "labels")
+        has = True
+    except PatchError:
+        has = False
+    if on:
+        return (doc.set_object_key(path, "labels", EXPOSURE_LABEL, '"internal"') if has
+                else doc.set_attribute(path, "labels", f'{{ {EXPOSURE_LABEL} = "internal" }}'))
+    if not has:
+        return doc
+    keys = [k for k, _ in doc._elems(doc._object(path, "labels"))]
+    if not any("common-ground-exposure" in k for k in keys):
+        return doc
+    if len(keys) == 1:  # only ours: the attribute goes
+        return doc.remove_attribute(path, "labels")
+    return doc.remove_object_keys(path, "labels", lambda k, v: "common-ground-exposure" in k)
 
 
 def patch_scaling(doc, name: str, min_instances: int | None, max_instances: int | None):

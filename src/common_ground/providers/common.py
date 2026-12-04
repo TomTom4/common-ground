@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from dataclasses import dataclass
+from typing import Callable
 
 from common_ground.concepts import ConceptGraph, Kind, Node, Relation, RelationKind, SourceRef
 
@@ -217,6 +218,27 @@ def add_queue_links(graph: ConceptGraph, links: dict[str, dict[str, tuple[str, l
 
 
 TOPIC_MODES = ("publish", "subscribe")
+
+
+@dataclass(frozen=True)
+class ApiGatewayState:
+    """Everything an API gateway's code is written from."""
+
+    name: str
+    keys: bool
+    quota: int  # requests per minute for each key; 0 = no limit
+    routes: tuple[tuple[str, str], ...] = ()  # (path, service name)
+
+
+@dataclass(frozen=True)
+class Companion:
+    """An extra Terraform provider some concepts need (e.g. Google's beta provider): written with the first
+    of them, removed with the last. Joins the module's one required_providers block when there is one."""
+
+    file: str
+    render: Callable[[str, bool], str]  # (region, with its own required_providers block) -> text
+    require: Callable  # doc -> doc, adding it to an existing required_providers block
+    unrequire: Callable
 
 
 @dataclass(frozen=True)
