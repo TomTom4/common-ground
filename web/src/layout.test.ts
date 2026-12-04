@@ -398,3 +398,39 @@ test("domains and gateways: their own panel, left of users reach; a domain left 
   expectTidy(laid);
   expect(crossings(laid)).toEqual([]);
 });
+
+test("a topic: publishers arrive on the left of its bottom, subscribers leave from the right, arrows the way messages go", async () => {
+  const g: Graph = {
+    level: 1,
+    nodes: [node("service", "api", { exposure: "internal" }), node("worker", "mailer"), node("service", "report", { exposure: "internal" }), node("topic", "orders")],
+    relations: [
+      rel("link", "service:api", "topic:orders", { mode: "publish", env: ["ORDERS_TOPIC"] }),
+      rel("link", "service:api", "topic:orders", { mode: "subscribe", env: ["ORDERS_SUBSCRIPTION"] }), // both: two links
+      rel("link", "worker:mailer", "topic:orders", { mode: "subscribe", env: ["ORDERS_SUBSCRIPTION"] }),
+      rel("link", "service:report", "topic:orders", { mode: "publish", env: ["ORDERS_TOPIC"] }),
+    ],
+  };
+  const laid = await layoutGraph(g);
+  expect(new Set(laid.edges.map((e) => e.id)).size).toBe(4);
+  const t = boxOf(laid, "topic:orders");
+  const mid = t.x + CARD.width / 2;
+  const onCard = (pt: { x: number; y: number }, b: { x: number; y: number }) =>
+    pt.x >= b.x && pt.x <= b.x + CARD.width && pt.y >= b.y && pt.y <= b.y + CARD.height &&
+    (pt.x === b.x || pt.x === b.x + CARD.width || pt.y === b.y || pt.y === b.y + CARD.height);
+  for (const e of laid.edges) {
+    const pts = e.data!.points;
+    const [first, last] = [pts[0], pts[pts.length - 1]];
+    const app = boxOf(laid, e.source);
+    if (e.data!.relation.props.mode === "publish") {
+      expect(last.y, e.id).toBe(t.y + CARD.height); // the arrow ends on the topic
+      expect(last.x, e.id).toBeLessThan(mid);
+      expect(onCard(first, app), e.id).toBe(true);
+    } else {
+      expect(first.y, e.id).toBe(t.y + CARD.height); // it starts on the topic
+      expect(first.x, e.id).toBeGreaterThan(mid);
+      expect(onCard(last, app), e.id).toBe(true); // the arrow ends on the app
+    }
+  }
+  expectTidy(laid);
+  expect(crossings(laid)).toEqual([]);
+});

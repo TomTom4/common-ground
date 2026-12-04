@@ -92,8 +92,8 @@ export default function App() {
     // a worker usually consumes its queue; a service usually feeds it
     const mode = kindOf(c.source) === "worker" ? "receive" : "send";
     if (kind === "queue") canvasEdit.run({ op: "link_queue", service: nodeOf(c.source)!.name, queue: nodeOf(c.target)!.name, mode });
-    if (kind === "topic")
-      canvasEdit.run({ op: "link_topic", service: nodeOf(c.source)!.name, topic: nodeOf(c.target)!.name, mode: mode === "receive" ? "subscribe" : "publish" });
+    if (kind === "topic") // the topic's left drop point publishes, its right one subscribes
+      canvasEdit.run({ op: "link_topic", service: nodeOf(c.source)!.name, topic: nodeOf(c.target)!.name, mode: c.targetHandle === "subscribe" ? "subscribe" : "publish" });
     if (kind === "route") {
       // the first route takes every path; the next ones get a path named after their target
       const routed = graph!.relations.some((r) => r.kind === "route" && r.source === c.source);

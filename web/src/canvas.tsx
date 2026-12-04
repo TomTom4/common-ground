@@ -138,7 +138,12 @@ export function ConceptCard({ data }: NodeProps<Node<ConceptData>>) {
       )}
       title={c.source_refs.map((r) => `${r.path} · ${r.address}`).join("\n")}
     >
-      {canBeTarget(c.kind) && <Handle type="target" position={Position.Left} className={cn(handle, style.dot.replace("bg-", "!bg-"))} />}
+      {c.kind === "topic" ? (
+        // drop on the left to publish, on the right to subscribe
+        <Handle type="target" id="publish" position={Position.Left} className={cn(handle, style.dot.replace("bg-", "!bg-"))} title="Drop here to publish" />
+      ) : (
+        canBeTarget(c.kind) && <Handle type="target" position={Position.Left} className={cn(handle, style.dot.replace("bg-", "!bg-"))} />
+      )}
       <div className="flex items-center gap-2">
         <span className={cn("size-2 shrink-0 rounded-full", style.dot)} />
         <span className="truncate font-semibold">{c.name}</span>
@@ -156,6 +161,9 @@ export function ConceptCard({ data }: NodeProps<Node<ConceptData>>) {
       </div>
       <div className="mt-0.5 truncate text-xs text-muted-foreground">{subtitle(c)}</div>
       <div className="truncate text-[11px] font-medium text-muted-foreground/70">{product(c)}</div>
+      {c.kind === "topic" && (
+        <Handle type="target" id="subscribe" position={Position.Right} className={cn(handle, style.dot.replace("bg-", "!bg-"))} title="Drop here to subscribe" />
+      )}
       {canCall(c.kind) && (
         <Handle type="source" position={Position.Right} className={cn(handle, style.dot.replace("bg-", "!bg-"))} title="Drag to an app or a database to connect" />
       )}

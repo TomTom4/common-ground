@@ -231,7 +231,10 @@ function permutations(n: number): number[][] {
   return permutations(n - 1).flatMap((o) => Array.from({ length: n }, (_, i) => [...o.slice(0, i), n - 1, ...o.slice(i)]));
 }
 
-const edgeId = (r: ConceptRelation) => `${r.kind}:${r.source}->${r.target}`;
+// a topic link is one per mode: an app may publish and subscribe to one topic
+const edgeId = (r: ConceptRelation) => `${r.kind}:${r.source}->${r.target}${r.target.startsWith("topic:") ? `:${r.props.mode}` : ""}`;
+/** Messages come out of a topic to its subscribers: that link is drawn from the topic to the app. */
+const fromTarget = (r: ConceptRelation) => r.target.startsWith("topic:") && r.props.mode === "subscribe";
 
 // ---------------------------------------------------------------- lanes
 
@@ -476,7 +479,8 @@ function layout(graph: Graph, choices: Map<string, Choice>): { laid: LaidOut; op
   spread(plans.filter((p) => p.dir !== "side" && !inGap(p)).map((p) => p.src));
   // where a band link reaches its channel to the band: out of its card, or up (down) the outer gap
   const riseX = (p: Plan) => (p.around ? laneX(p.around === "R" ? C : 0, p.laneO!) : srcX(p));
-  for (const p of plans) if (p.dir !== "side") p.dst.key = riseX(p);
+  // on a topic, publishers arrive on the left half, subscribers leave from the right one
+  for (const p of plans) if (p.dir !== "side") p.dst.key = riseX(p) + (p.r.target.startsWith("topic:") ? (fromTarget(p.r) ? 1e6 : -1e6) : 0);
   spread(plans.filter((p) => p.dir !== "side").map((p) => p.dst));
   const exits = new Set(plans.filter((p) => p.dir !== "side" && !inGap(p)).map((p) => Math.round(srcX(p))));
   const dstX = (p: Plan) => {
@@ -600,7 +604,7 @@ function layout(graph: Graph, choices: Map<string, Choice>): { laid: LaidOut; op
       source: p.r.source,
       target: p.r.target,
       type: "routed",
-      data: { points: simplify(pts), relation: p.r, label: { ...box, text: label.text } },
+      data: { points: fromTarget(p.r) ? simplify(pts).reverse() : simplify(pts), relation: p.r, label: { ...box, text: label.text } },
     };
   });
 

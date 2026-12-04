@@ -54,7 +54,7 @@ export type Edit =
   | { op: "unlink_queue"; service: string; queue: string }
   | { op: "add_topic"; name: string }
   | { op: "link_topic"; service: string; topic: string; mode: string }
-  | { op: "unlink_topic"; service: string; topic: string }
+  | { op: "unlink_topic"; service: string; topic: string; mode?: string }
   | { op: "add_gateway"; name: string; cdn: boolean }
   | { op: "route"; gateway: string; target: string; path: string }
   | { op: "unroute"; gateway: string; target: string }

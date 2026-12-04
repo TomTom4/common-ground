@@ -28,9 +28,9 @@ async function settledBox(page: Page, locator: ReturnType<Page["locator"]>) {
   return last;
 }
 
-async function dragLink(page: Page, service: string, database: string) {
+async function dragLink(page: Page, service: string, database: string, handle = "") {
   const from = await settledBox(page, card(page, service).locator(".react-flow__handle.source"));
-  const to = await settledBox(page, card(page, database).locator(".react-flow__handle.target"));
+  const to = await settledBox(page, card(page, database).locator(`.react-flow__handle.target${handle && `[data-handleid="${handle}"]`}`));
   await page.mouse.move(from!.x + from!.width / 2, from!.y + from!.height / 2);
   await page.mouse.down();
   await page.mouse.move(to!.x + to!.width / 2, to!.y + to!.height / 2, { steps: 15 });
@@ -175,7 +175,7 @@ test.describe("from an empty repo", () => {
     expect(tf).toContain('schedule = "0 3 * * *"');
   });
 
-  test("add a topic: the service publishes, the worker subscribes with its own subscription", async ({ page }) => {
+  test("add a topic: drop on its left to publish, on its right to subscribe; the API does both", async ({ page }) => {
     await page.goto(EDIT_EMPTY_URL);
     await page.getByRole("button", { name: "Add", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "New concept" });
@@ -184,13 +184,18 @@ test.describe("from an empty repo", () => {
     await dialog.getByRole("button", { name: "Create" }).click();
     await expect(card(page, "orders")).toContainText("Topic · fan-out");
 
-    await dragLink(page, "api", "orders");
+    await dragLink(page, "api", "orders", "publish");
     await expect(page.locator(".edge-label").filter({ hasText: "ORDERS_TOPIC · publish" })).toHaveCount(1);
-    await dragLink(page, "mailer", "orders");
+    await dragLink(page, "mailer", "orders", "subscribe");
     await expect(page.locator(".edge-label").filter({ hasText: "ORDERS_SUBSCRIPTION · subscribe" })).toHaveCount(1);
+    await dragLink(page, "api", "orders", "subscribe");
+    await expect(page.locator(".edge-label").filter({ hasText: "ORDERS_SUBSCRIPTION · subscribe" })).toHaveCount(2);
+    await expect(page.locator(".edge-label").filter({ hasText: "ORDERS_TOPIC · publish" })).toHaveCount(1);
     const tf = terraform(EDIT_EMPTY_REPO);
     expect(tf).toContain('resource "google_pubsub_topic" "orders"');
     expect(tf).toContain('resource "google_pubsub_subscription" "orders_mailer"');
+    expect(tf).toContain('resource "google_pubsub_subscription" "orders_api"');
+    expect(tf).toContain('resource "google_pubsub_topic_iam_member" "api_orders"');
   });
 
   test("add a gateway and a domain: drag the gateway to the site and the API, the domain to the gateway", async ({ page }) => {

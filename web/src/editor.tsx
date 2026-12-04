@@ -877,20 +877,27 @@ const LINKABLE = {
   topic: {
     heading: "Topics", one: "topic", placeholder: "Topic…", dot: "bg-topic", newAccess: "New topic mode", linkLabel: "Link topic",
     prop: "mode", choices: TOPIC_MODES, choiceLabel: "Mode for", initial: "publish",
+    perMode: true, // an app may publish and subscribe: one link per mode
     link: (service: string, target: string, mode: string): Edit => ({ op: "link_topic", service, topic: target, mode }),
-    unlink: (service: string, target: string): Edit => ({ op: "unlink_topic", service, topic: target }),
+    unlink: (service: string, target: string, mode?: string): Edit => ({ op: "unlink_topic", service, topic: target, ...(mode && { mode }) }),
   },
 };
 
 function Links({ service, graph, run, busy, target: kind = "database" }: {
   service: ConceptNode; graph: Graph; run: (e: Edit) => Promise<boolean>; busy: boolean; target?: keyof typeof LINKABLE;
 }) {
-  const t = LINKABLE[kind];
+  const t: (typeof LINKABLE)[keyof typeof LINKABLE] & { perMode?: boolean } = LINKABLE[kind];
   const linked = graph.relations.filter((r) => r.kind === "link" && r.source === service.id && r.target.startsWith(`${kind}:`));
   const name = (id: string) => graph.nodes.find((n) => n.id === id)?.name ?? id;
-  const free = graph.nodes.filter((n) => n.kind === kind && !linked.some((r) => r.target === n.id));
+  // the choices still free on a target: every one, or (one link per mode) those it has no link for yet
+  const freeChoices = (id: string) =>
+    !linked.some((r) => r.target === id) ? t.choices : t.perMode ? t.choices.filter((m) => !linked.some((r) => r.target === id && r.props[t.prop] === m)) : [];
+  const free = graph.nodes.filter((n) => n.kind === kind && freeChoices(n.id).length > 0);
   const [target, setTarget] = useState("");
   const [access, setAccess] = useState(t.initial);
+  const targetNode = graph.nodes.find((n) => n.kind === kind && n.name === target);
+  const offered = targetNode ? freeChoices(targetNode.id) : t.choices;
+  const chosen = offered.includes(access) ? access : offered[0];
 
   return (
     <section className="flex flex-col gap-3">
@@ -898,9 +905,12 @@ function Links({ service, graph, run, busy, target: kind = "database" }: {
       <ul aria-label={t.heading} className="flex flex-col gap-2">
         {linked.length === 0 && <li className="text-sm text-muted-foreground">No {t.one} yet</li>}
         {linked.map((r) => (
-          <li key={r.target} className="flex items-center gap-2">
+          <li key={`${r.target}|${r.props[t.prop]}`} className="flex items-center gap-2">
             <span className={cn("size-2 rounded-full", t.dot)} />
             <span className="flex-1 text-sm">{name(r.target)}</span>
+            {t.perMode ? (
+              <span className="w-24 text-sm text-muted-foreground">{String(r.props[t.prop])}</span>
+            ) : (
             <select
               aria-label={`${t.choiceLabel} ${name(r.target)}`}
               className={cn(control, "h-8 w-24")}
@@ -912,12 +922,13 @@ function Links({ service, graph, run, busy, target: kind = "database" }: {
                 <option key={a}>{a}</option>
               ))}
             </select>
+            )}
             <Button
               variant="ghost"
               size="icon"
-              aria-label={`Unlink ${name(r.target)}`}
+              aria-label={t.perMode ? `Unlink ${name(r.target)} ${r.props[t.prop]}` : `Unlink ${name(r.target)}`}
               disabled={busy}
-              onClick={() => run(t.unlink(service.name, name(r.target)))}
+              onClick={() => run(t.perMode ? t.unlink(service.name, name(r.target), String(r.props[t.prop])) : t.unlink(service.name, name(r.target)))}
             >
               <X />
             </Button>
@@ -935,8 +946,8 @@ function Links({ service, graph, run, busy, target: kind = "database" }: {
               </option>
             ))}
           </select>
-          <select aria-label={t.newAccess} className={cn(control, "h-8 w-24")} value={access} onChange={(e) => setAccess(e.target.value)}>
-            {t.choices.map((a) => (
+          <select aria-label={t.newAccess} className={cn(control, "h-8 w-24")} value={chosen} onChange={(e) => setAccess(e.target.value)}>
+            {offered.map((a) => (
               <option key={a}>{a}</option>
             ))}
           </select>
@@ -946,7 +957,7 @@ function Links({ service, graph, run, busy, target: kind = "database" }: {
             aria-label={t.linkLabel}
             disabled={busy || !target}
             onClick={async () => {
-              if (await run(t.link(service.name, target, access))) setTarget("");
+              if (await run(t.link(service.name, target, chosen))) setTarget("");
             }}
           >
             Link

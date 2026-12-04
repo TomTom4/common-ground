@@ -586,23 +586,41 @@ test("a topic card says it fans out and shows its product; its panel lists who u
   expect(within(within(panel).getByRole("list", { name: "Used by" })).getByText("shop")).toBeInTheDocument();
 });
 
-test("a service lists its topics: switch to subscribe, unlink, link another", async () => {
+test("a service lists its topics, one row per mode: unlink one mode, add the other", async () => {
   graph = TOPICS;
   render(<App />);
   const u = user();
   await u.click(await screen.findByText("shop"));
   const panel = screen.getByRole("complementary", { name: "Edit shop" });
   const topics = within(panel).getByRole("list", { name: "Topics" });
-  await u.selectOptions(within(topics).getByLabelText("Mode for orders"), "subscribe");
-  await u.click(within(topics).getByRole("button", { name: "Unlink orders" }));
+  expect(within(topics).getByText("publish")).toBeInTheDocument();
+  expect(within(topics).queryByLabelText("Mode for orders")).toBeNull(); // a mode is a link of its own, not a switch
+  await u.click(within(topics).getByRole("button", { name: "Unlink orders publish" }));
+  // orders still has a free mode: subscribe is the only one offered
+  await u.selectOptions(within(panel).getByLabelText("Link a topic"), "orders");
+  const mode = within(panel).getByLabelText("New topic mode") as HTMLSelectElement;
+  expect([...mode.options].map((o) => o.value)).toEqual(["subscribe"]);
+  await u.click(within(panel).getByRole("button", { name: "Link topic" }));
   await u.selectOptions(within(panel).getByLabelText("Link a topic"), "signups");
   await u.selectOptions(within(panel).getByLabelText("New topic mode"), "subscribe");
   await u.click(within(panel).getByRole("button", { name: "Link topic" }));
   expect(edits).toEqual([
+    { op: "unlink_topic", service: "shop", topic: "orders", mode: "publish" },
     { op: "link_topic", service: "shop", topic: "orders", mode: "subscribe" },
-    { op: "unlink_topic", service: "shop", topic: "orders" },
     { op: "link_topic", service: "shop", topic: "signups", mode: "subscribe" },
   ]);
+});
+
+test("a topic card has two drop points: publish on its left, subscribe on its right", async () => {
+  graph = TOPICS;
+  render(<App />);
+  const orders = (await screen.findByText("orders")).closest("[role=button]") as HTMLElement;
+  const handles = [...orders.querySelectorAll(".react-flow__handle")];
+  expect(handles.map((h) => [h.getAttribute("data-handleid"), h.getAttribute("data-handlepos")])).toEqual([
+    ["publish", "left"],
+    ["subscribe", "right"],
+  ]);
+  expect(handles.map((h) => h.getAttribute("title"))).toEqual(["Drop here to publish", "Drop here to subscribe"]);
 });
 
 // --- edge: gateway and domain ---------------------------------------------------
