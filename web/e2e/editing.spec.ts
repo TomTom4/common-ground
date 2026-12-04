@@ -163,6 +163,24 @@ test.describe("from an empty repo", () => {
     expect(tf).toContain('schedule = "0 3 * * *"');
   });
 
+  test("add a topic: the service publishes, the worker subscribes with its own subscription", async ({ page }) => {
+    await page.goto(EDIT_EMPTY_URL);
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "New concept" });
+    await dialog.getByText("Topic", { exact: true }).click();
+    await dialog.getByLabel("Name").fill("orders");
+    await dialog.getByRole("button", { name: "Create" }).click();
+    await expect(card(page, "orders")).toContainText("Topic · fan-out");
+
+    await dragLink(page, "api", "orders");
+    await expect(page.locator(".edge-label").filter({ hasText: "ORDERS_TOPIC · publish" })).toHaveCount(1);
+    await dragLink(page, "mailer", "orders");
+    await expect(page.locator(".edge-label").filter({ hasText: "ORDERS_SUBSCRIPTION · subscribe" })).toHaveCount(1);
+    const tf = terraform(EDIT_EMPTY_REPO);
+    expect(tf).toContain('resource "google_pubsub_topic" "orders"');
+    expect(tf).toContain('resource "google_pubsub_subscription" "orders_mailer"');
+  });
+
   test("add a bucket, then drag from a service to it: bucket name and IAM grant", async ({ page }) => {
     await page.goto(EDIT_EMPTY_URL);
     await page.getByRole("button", { name: "Add", exact: true }).click();

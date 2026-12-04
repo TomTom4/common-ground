@@ -551,6 +551,58 @@ test("a service lists its queues: switch to receive, unlink, link another", asyn
   ]);
 });
 
+// --- topic (fan-out) -------------------------------------------------------------
+
+const TOPICS = {
+  level: 1,
+  nodes: [
+    { id: "topic:orders", kind: "topic", name: "orders", props: {}, source_refs: [{ path: "infra/orders_topic.tf", address: "aws_sns_topic.orders" }] },
+    { id: "topic:signups", kind: "topic", name: "signups", props: {}, source_refs: [] },
+    { id: "service:shop", kind: "service", name: "shop", props: { framework: "fastapi", exposure: "public", min_instances: 1, max_instances: 3, image: "x/s:1" }, source_refs: [] },
+  ],
+  relations: [{ kind: "link", source: "service:shop", target: "topic:orders", props: { mode: "publish", env: ["ORDERS_TOPIC_ARN"] } }],
+};
+
+test("add a topic: just a name", async () => {
+  render(<App />);
+  const { u, dialog } = await openAddDialog();
+  await u.click(within(dialog).getByRole("radio", { name: "Topic" }));
+  await u.type(within(dialog).getByLabelText("Name"), "orders");
+  await u.click(within(dialog).getByRole("button", { name: "Create" }));
+  expect(edits).toEqual([{ op: "add_topic", name: "orders" }]);
+});
+
+test("a topic card says it fans out and shows its product; its panel lists who uses it", async () => {
+  graph = TOPICS;
+  render(<App />);
+  const u = user();
+  const orders = (await screen.findByText("orders")).closest("[role=button]") as HTMLElement;
+  expect(within(orders).getByText("Topic · fan-out")).toBeInTheDocument();
+  expect(within(orders).getByText("SNS")).toBeInTheDocument();
+  await u.click(await screen.findByText("orders"));
+  const panel = screen.getByRole("complementary", { name: "Edit orders" });
+  expect(within(within(panel).getByRole("list", { name: "Used by" })).getByText("shop")).toBeInTheDocument();
+});
+
+test("a service lists its topics: switch to subscribe, unlink, link another", async () => {
+  graph = TOPICS;
+  render(<App />);
+  const u = user();
+  await u.click(await screen.findByText("shop"));
+  const panel = screen.getByRole("complementary", { name: "Edit shop" });
+  const topics = within(panel).getByRole("list", { name: "Topics" });
+  await u.selectOptions(within(topics).getByLabelText("Mode for orders"), "subscribe");
+  await u.click(within(topics).getByRole("button", { name: "Unlink orders" }));
+  await u.selectOptions(within(panel).getByLabelText("Link a topic"), "signups");
+  await u.selectOptions(within(panel).getByLabelText("New topic mode"), "subscribe");
+  await u.click(within(panel).getByRole("button", { name: "Link topic" }));
+  expect(edits).toEqual([
+    { op: "link_topic", service: "shop", topic: "orders", mode: "subscribe" },
+    { op: "unlink_topic", service: "shop", topic: "orders" },
+    { op: "link_topic", service: "shop", topic: "signups", mode: "subscribe" },
+  ]);
+});
+
 // --- worker ---------------------------------------------------------------------
 
 const WORKERS = {

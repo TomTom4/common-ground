@@ -36,6 +36,8 @@ export function subtitle(c: ConceptNode): string {
       return "Bucket · private";
     case "queue":
       return "Queue";
+    case "topic":
+      return "Topic · fan-out";
     case "worker":
       return `Worker · ${c.props.instances} instance${c.props.instances === 1 ? "" : "s"}`;
     case "job":
@@ -73,6 +75,7 @@ const PRODUCTS: Record<string, string> = {
   aws_s3_bucket: "S3",
   google_pubsub_topic: "Pub/Sub",
   aws_sqs_queue: "SQS",
+  aws_sns_topic: "SNS",
   aws_secretsmanager_secret: "key in Secrets Manager",
   mongodbatlas_advanced_cluster: "Atlas",
 };
@@ -92,6 +95,7 @@ const KIND_STYLE: Record<ConceptNode["kind"], { card: string; dot: string }> = {
   cache: { card: "rounded-md border-cache/60", dot: "bg-cache" },
   bucket: { card: "rounded-md border-bucket/60", dot: "bg-bucket" },
   queue: { card: "rounded-md border-queue/60", dot: "bg-queue" },
+  topic: { card: "rounded-md border-double border-[3px] border-topic/60", dot: "bg-topic" },
   worker: { card: "rounded-[var(--radius)] border-dashed border-service/60", dot: "bg-service" },
   job: { card: "rounded-[var(--radius)] border-dotted border-service/70", dot: "bg-service" },
 };

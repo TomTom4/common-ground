@@ -51,6 +51,7 @@ describe("zones", () => {
     expect(zoneOf(node("cache", "sessions"))).toBe("data");
     expect(zoneOf(node("bucket", "uploads"))).toBe("files");
     expect(zoneOf(node("queue", "jobs"))).toBe("files");
+    expect(zoneOf(node("topic", "orders"))).toBe("files");
     expect(zoneOf(node("third_party", "stripe"))).toBe("outside");
   });
 

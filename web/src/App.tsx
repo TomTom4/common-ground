@@ -76,6 +76,7 @@ export default function App() {
     if (s === "service" && t === "cache") return "cache";
     if (s === "service" && t === "bucket") return "bucket";
     if (s === "service" && t === "queue") return "queue";
+    if (s === "service" && t === "topic") return "topic";
     if ((s === "service" || s === "static_site") && t === "service" && c.source !== c.target) return "call";
     return null;
   };
@@ -88,6 +89,8 @@ export default function App() {
     // a worker usually consumes its queue; a service usually feeds it
     const mode = kindOf(c.source) === "worker" ? "receive" : "send";
     if (kind === "queue") canvasEdit.run({ op: "link_queue", service: nodeOf(c.source)!.name, queue: nodeOf(c.target)!.name, mode });
+    if (kind === "topic")
+      canvasEdit.run({ op: "link_topic", service: nodeOf(c.source)!.name, topic: nodeOf(c.target)!.name, mode: mode === "receive" ? "subscribe" : "publish" });
     if (kind === "bucket") canvasEdit.run({ op: "link_bucket", service: nodeOf(c.source)!.name, bucket: nodeOf(c.target)!.name, access: "rw" });
   };
   const closeAdd = useCallback(() => setAdding(false), []);
@@ -190,6 +193,7 @@ export default function App() {
         <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-cache" />cache</span>
         <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-bucket" />bucket</span>
         <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-queue" />queue</span>
+        <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-topic" />topic</span>
         <span className="flex items-center gap-1.5"><span className="size-2 rounded-full border border-dashed border-service" />worker</span>
         <span className="flex items-center gap-1.5"><span className="size-2 rounded-full border border-dotted border-service" />job</span>
         <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-site" />static site</span>

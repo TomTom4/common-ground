@@ -21,6 +21,7 @@
   --cache: #e11d48;
   --bucket: #0284c7;
   --queue: #7c3aed;
+  --topic: #c026d3;
   --grid: #eeeef2;
   --radius: 0.875rem;
 }
@@ -43,6 +44,7 @@
   --cache: #fb7185;
   --bucket: #38bdf8;
   --queue: #c084fc;
+  --topic: #f0abfc;
   --grid: #1f222a;
 }
 
@@ -64,6 +66,7 @@
   --color-cache: var(--cache);
   --color-bucket: var(--bucket);
   --color-queue: var(--queue);
+  --color-topic: var(--topic);
 }
 
 body {

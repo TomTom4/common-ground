@@ -185,7 +185,7 @@ function ReadOnly({ label: text, value }: { label: string; value: string }) {
 
 // --- add dialog -------------------------------------------------------------
 
-type Kind = "service" | "worker" | "job" | "database" | "static_site" | "cache" | "bucket" | "queue";
+type Kind = "service" | "worker" | "job" | "database" | "static_site" | "cache" | "bucket" | "queue" | "topic";
 const KINDS: { kind: Kind; label: string }[] = [
   { kind: "service", label: "Service" },
   { kind: "worker", label: "Worker" },
@@ -194,6 +194,7 @@ const KINDS: { kind: Kind; label: string }[] = [
   { kind: "cache", label: "Cache" },
   { kind: "bucket", label: "Bucket" },
   { kind: "queue", label: "Queue" },
+  { kind: "topic", label: "Topic" },
   { kind: "static_site", label: "Static site" },
 ];
 export const SITE_FRAMEWORKS = ["vanilla", "react", "vue"];
@@ -237,6 +238,8 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
               ? { op: "add_bucket", name }
               : kind === "queue"
               ? { op: "add_queue", name }
+              : kind === "topic"
+              ? { op: "add_topic", name }
               : { op: "add_static_site", name, framework: siteFramework };
     if (await run(edit)) onClose();
   };
@@ -279,7 +282,7 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
               autoFocus
               className={control}
               value={name}
-              placeholder={`ex: ${{ service: "orders", database: "main", static_site: "web", worker: "mailer", job: "report", cache: "sessions", bucket: "uploads", queue: "jobs" }[kind]}`}
+              placeholder={`ex: ${{ service: "orders", database: "main", static_site: "web", worker: "mailer", job: "report", cache: "sessions", bucket: "uploads", queue: "jobs", topic: "orders" }[kind]}`}
               onChange={(e) => setName(e.target.value)}
             />
           )}
@@ -318,6 +321,10 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
             <TextField label="Image" value={image} placeholder={IMAGE_EXAMPLE} onChange={setImage} />
             <p className="-mt-2 text-xs text-muted-foreground">Runs to completion, then stops. Has no URL.</p>
           </>
+        )}
+        {kind === "queue" && <p className="text-xs text-muted-foreground">Each message goes to one receiver.</p>}
+        {kind === "topic" && (
+          <p className="text-xs text-muted-foreground">Every subscriber gets its own copy of each message.</p>
         )}
         {kind === "cache" && (
           <>
@@ -360,6 +367,7 @@ const SETTABLE: Record<ConceptNode["kind"], string[]> = {
   cache: ["size"],
   bucket: [],
   queue: [],
+  topic: [],
   worker: ["instances", "image"],
   job: ["schedule", "image"],
 };
@@ -373,6 +381,7 @@ const KIND_NAME: Record<ConceptNode["kind"], string> = {
   cache: "cache",
   bucket: "bucket",
   queue: "queue",
+  topic: "topic",
   worker: "worker",
   job: "job",
 };
@@ -472,9 +481,10 @@ export function ConceptPanel({ concept, graph, placeholderImage, onClose, onDone
       {isApp && <Links service={concept} graph={graph} run={run} busy={busy} />}
       {isApp && <Links service={concept} graph={graph} run={run} busy={busy} target="bucket" />}
       {isApp && <Links service={concept} graph={graph} run={run} busy={busy} target="queue" />}
+      {isApp && <Links service={concept} graph={graph} run={run} busy={busy} target="topic" />}
       {isApp && <Caches service={concept} graph={graph} run={run} busy={busy} />}
       {isApp && <ThirdParties service={concept} graph={graph} run={run} busy={busy} />}
-      {(kind === "third_party" || kind === "cache" || kind === "bucket" || kind === "queue") && <UsedBy concept={concept} graph={graph} />}
+      {(kind === "third_party" || kind === "cache" || kind === "bucket" || kind === "queue" || kind === "topic") && <UsedBy concept={concept} graph={graph} />}
 
       <ErrorNote error={error} />
 
@@ -664,6 +674,7 @@ function SourceRefs({ concept }: { concept: ConceptNode }) {
 // What differs between linking a database, a bucket and a queue: each link carries one choice
 // (access ro/rw, or for a queue whether the app sends or receives).
 const MODES = ["send", "receive"];
+const TOPIC_MODES = ["publish", "subscribe"];
 const LINKABLE = {
   database: {
     heading: "Databases", one: "database", placeholder: "Database…", dot: "bg-database", newAccess: "New link access", linkLabel: undefined,
@@ -682,6 +693,12 @@ const LINKABLE = {
     prop: "mode", choices: MODES, choiceLabel: "Mode for", initial: "send",
     link: (service: string, target: string, mode: string): Edit => ({ op: "link_queue", service, queue: target, mode }),
     unlink: (service: string, target: string): Edit => ({ op: "unlink_queue", service, queue: target }),
+  },
+  topic: {
+    heading: "Topics", one: "topic", placeholder: "Topic…", dot: "bg-topic", newAccess: "New topic mode", linkLabel: "Link topic",
+    prop: "mode", choices: TOPIC_MODES, choiceLabel: "Mode for", initial: "publish",
+    link: (service: string, target: string, mode: string): Edit => ({ op: "link_topic", service, topic: target, mode }),
+    unlink: (service: string, target: string): Edit => ({ op: "unlink_topic", service, topic: target }),
   },
 };
 

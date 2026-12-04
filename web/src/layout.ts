@@ -1,7 +1,7 @@
 /**
  * The canvas layout, five panels:
  *
- *                 Files & messages (buckets, queues)
+ *                 Files & messages (buckets, queues, topics)
  *   Users reach  ->  Apps (in call order)  ->  Data (databases, caches)
  *                 Third parties
  *
@@ -60,6 +60,7 @@ export function zoneOf(c: ConceptNode): Zone {
       return "apps";
     case "bucket":
     case "queue":
+    case "topic":
       return "files";
     case "third_party":
       return "outside";
