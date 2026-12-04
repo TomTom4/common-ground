@@ -16,9 +16,21 @@ const terraform = (repo: string) => {
 
 const card = (page: Page, name: string) => page.locator(".react-flow__node").filter({ hasText: new RegExp(`^${name}`) });
 
+/** Where a handle is once the canvas has stopped moving (it re-lays out and fits the view after a change). */
+async function settledBox(page: Page, locator: ReturnType<Page["locator"]>) {
+  let last = await locator.boundingBox();
+  for (let i = 0; i < 30; i++) {
+    await page.waitForTimeout(100);
+    const now = await locator.boundingBox();
+    if (now && last && now.x === last.x && now.y === last.y && now.width === last.width) return now;
+    last = now;
+  }
+  return last;
+}
+
 async function dragLink(page: Page, service: string, database: string) {
-  const from = await card(page, service).locator(".react-flow__handle.source").boundingBox();
-  const to = await card(page, database).locator(".react-flow__handle.target").boundingBox();
+  const from = await settledBox(page, card(page, service).locator(".react-flow__handle.source"));
+  const to = await settledBox(page, card(page, database).locator(".react-flow__handle.target"));
   await page.mouse.move(from!.x + from!.width / 2, from!.y + from!.height / 2);
   await page.mouse.down();
   await page.mouse.move(to!.x + to!.width / 2, to!.y + to!.height / 2, { steps: 15 });
@@ -206,6 +218,24 @@ test.describe("from an empty repo", () => {
     expect(tf).toContain('resource "google_compute_url_map" "front"');
     expect(tf).toContain('domains = ["example.com"]');
     expect(tf).toContain("enable_cdn");
+  });
+
+  test("add an API gateway with a quota, then drag it to the API: keys, quota, and only the gateway may call it", async ({ page }) => {
+    await page.goto(EDIT_EMPTY_URL);
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "New concept" });
+    await dialog.getByText("API gateway", { exact: true }).click();
+    await dialog.getByLabel("Name", { exact: true }).fill("public");
+    await dialog.getByLabel("Quota (requests/min per key)").fill("600");
+    await dialog.getByRole("button", { name: "Create" }).click();
+    await expect(card(page, "public")).toContainText("API gateway · keys · 600/min");
+
+    await dragLink(page, "public", "api");
+    await expect(page.locator(".edge-label").filter({ hasText: /^\/api$/ })).toHaveCount(2); // the gateway's route, and this one
+    const tf = terraform(EDIT_EMPTY_REPO);
+    expect(tf).toContain('resource "google_api_gateway_gateway" "public"');
+    expect(tf).toContain('"/api" = google_cloud_run_v2_service.api.uri');
+    expect(tf).toContain('provider "google-beta"');
   });
 
   test("add a bucket, then drag from a service to it: bucket name and IAM grant", async ({ page }) => {

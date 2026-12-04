@@ -42,6 +42,8 @@ export function subtitle(c: ConceptNode): string {
       return `Gateway · CDN ${c.props.cdn ? "on" : "off"}`;
     case "domain":
       return `Domain · ${c.props.dns_name}`;
+    case "api_gateway":
+      return ["API gateway", c.props.keys ? "keys" : "open", ...(Number(c.props.quota) > 0 ? [`${c.props.quota}/min`] : [])].join(" · ");
     case "worker":
       return `Worker · ${c.props.instances} instance${c.props.instances === 1 ? "" : "s"}`;
     case "job":
@@ -82,6 +84,7 @@ const PRODUCTS: Record<string, string> = {
   aws_sns_topic: "SNS",
   google_compute_global_address: "HTTPS load balancer",
   google_dns_managed_zone: "Cloud DNS",
+  google_api_gateway_api: "API Gateway",
   aws_secretsmanager_secret: "key in Secrets Manager",
   mongodbatlas_advanced_cluster: "Atlas",
 };
@@ -104,6 +107,7 @@ const KIND_STYLE: Record<ConceptNode["kind"], { card: string; dot: string }> = {
   topic: { card: "rounded-md border-double border-[3px] border-topic/60", dot: "bg-topic" },
   gateway: { card: "rounded-[var(--radius)] border-2 border-gateway/70", dot: "bg-gateway" },
   domain: { card: "rounded-md border-domain/70", dot: "bg-domain" },
+  api_gateway: { card: "rounded-[var(--radius)] border-2 border-dashed border-api/70", dot: "bg-api" },
   worker: { card: "rounded-[var(--radius)] border-dashed border-service/60", dot: "bg-service" },
   job: { card: "rounded-[var(--radius)] border-dotted border-service/70", dot: "bg-service" },
 };
@@ -113,9 +117,9 @@ export const dotClass = (kind: ConceptNode["kind"]) => KIND_STYLE[kind].dot;
 // Links go left to right: out of a card's right side, into the next card's left side.
 const handle = "!size-2.5 !border-2 !border-card";
 const canCall = (k: ConceptNode["kind"]) =>
-  k === "service" || k === "worker" || k === "job" || k === "static_site" || k === "gateway" || k === "domain";
+  k === "service" || k === "worker" || k === "job" || k === "static_site" || k === "gateway" || k === "domain" || k === "api_gateway";
 // nothing reaches a worker or a job (no URL), nor a domain; a static site is reached through a gateway
-const canBeTarget = (k: ConceptNode["kind"]) => k !== "worker" && k !== "job" && k !== "domain";
+const canBeTarget = (k: ConceptNode["kind"]) => k !== "worker" && k !== "job" && k !== "domain" && k !== "api_gateway";
 
 export function ConceptCard({ data }: NodeProps<Node<ConceptData>>) {
   const c = data.concept;

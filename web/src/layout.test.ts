@@ -54,6 +54,7 @@ describe("zones", () => {
     expect(zoneOf(node("topic", "orders"))).toBe("files");
     expect(zoneOf(node("gateway", "front"))).toBe("edge");
     expect(zoneOf(node("domain", "shop"))).toBe("edge");
+    expect(zoneOf(node("api_gateway", "public"))).toBe("edge");
     expect(zoneOf(node("third_party", "stripe"))).toBe("outside");
   });
 

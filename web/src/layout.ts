@@ -60,6 +60,7 @@ export function zoneOf(c: ConceptNode): Zone {
   switch (c.kind) {
     case "domain":
     case "gateway":
+    case "api_gateway":
       return "edge";
     case "static_site":
       return "users";
@@ -189,7 +190,7 @@ function columns(nodes: ConceptNode[], relations: ConceptRelation[], zone: (id: 
     nodes.filter((n) => zoneOf(n) === z && (!kind || kind(n))).map((n) => n.id).sort();
   const logical: Column[] = [
     { zone: "edge" as Zone, ids: ids("edge", (n) => n.kind === "domain") }, // a domain points at a gateway
-    { zone: "edge" as Zone, ids: ids("edge", (n) => n.kind === "gateway") },
+    { zone: "edge" as Zone, ids: ids("edge", (n) => n.kind === "gateway" || n.kind === "api_gateway") },
     { zone: "users" as Zone, ids: ids("users", (n) => n.kind === "static_site") },
     ...byDepth("users", ids("users", (n) => n.kind !== "static_site"), relations),
     ...byDepth("apps", ids("apps"), relations),

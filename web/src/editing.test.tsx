@@ -701,6 +701,59 @@ test("a domain panel: its names, unpoint one, point another at a gateway", async
   ]);
 });
 
+// --- API gateway ------------------------------------------------------------------
+
+const APIS = {
+  level: 1,
+  nodes: [
+    { id: "api_gateway:public", kind: "api_gateway", name: "public", props: { keys: true, quota: 600 }, source_refs: [{ path: "infra/public_api_gateway.tf", address: "google_api_gateway_api.public" }] },
+    { id: "service:orders", kind: "service", name: "orders", props: { framework: "fastapi", exposure: "internal", min_instances: 0, max_instances: 3, image: "x/o:1" }, source_refs: [] },
+    { id: "service:users", kind: "service", name: "users", props: { framework: "fastapi", exposure: "internal", min_instances: 0, max_instances: 3, image: "x/u:1" }, source_refs: [] },
+    { id: "static_site:web", kind: "static_site", name: "web", props: { framework: "react" }, source_refs: [] },
+  ],
+  relations: [{ kind: "route", source: "api_gateway:public", target: "service:orders", props: { path: "/orders" } }],
+};
+
+test("add an API gateway: keys on, a quota per key", async () => {
+  render(<App />);
+  const { u, dialog } = await openAddDialog();
+  await u.click(within(dialog).getByRole("radio", { name: "API gateway" }));
+  await u.type(within(dialog).getByLabelText("Name", { exact: true }), "public");
+  await u.clear(within(dialog).getByLabelText("Quota (requests/min per key)"));
+  await u.type(within(dialog).getByLabelText("Quota (requests/min per key)"), "600");
+  await u.click(within(dialog).getByRole("button", { name: "Create" }));
+  expect(edits).toEqual([{ op: "add_api_gateway", name: "public", keys: true, quota: 600 }]);
+});
+
+test("an API gateway card says keys and quota, and its product", async () => {
+  graph = APIS;
+  render(<App />);
+  const card = (await screen.findByText("public")).closest("[role=button]") as HTMLElement;
+  expect(within(card).getByText("API gateway · keys · 600/min")).toBeInTheDocument();
+  expect(within(card).getByText("API Gateway")).toBeInTheDocument();
+});
+
+test("an API gateway panel: keys off (and no quota), routes to services only", async () => {
+  graph = APIS;
+  render(<App />);
+  const u = user();
+  await u.click(await screen.findByText("public"));
+  const panel = screen.getByRole("complementary", { name: "Edit public" });
+  await u.selectOptions(within(panel).getByLabelText("API keys"), "off");
+  await u.clear(within(panel).getByLabelText("Quota (requests/min per key)"));
+  await u.type(within(panel).getByLabelText("Quota (requests/min per key)"), "0");
+  await u.click(within(panel).getByRole("button", { name: "Save" }));
+  const targets = [...(within(panel).getByLabelText("Route to") as HTMLSelectElement).options].map((o) => o.textContent);
+  expect(targets).toEqual(["App…", "users"]); // services only, not the site
+  await u.selectOptions(within(panel).getByLabelText("Route to"), "service:users");
+  await u.type(within(panel).getByLabelText("Path"), "/users");
+  await u.click(within(panel).getByRole("button", { name: "Route" }));
+  expect(edits).toEqual([
+    { op: "set_stack", node_id: "api_gateway:public", props: { keys: false, quota: 0 } },
+    { op: "route", gateway: "public", target: "service:users", path: "/users" },
+  ]);
+});
+
 // --- worker ---------------------------------------------------------------------
 
 const WORKERS = {

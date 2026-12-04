@@ -79,6 +79,7 @@ export default function App() {
     if (s === "service" && t === "topic") return "topic";
     if ((s === "service" || s === "static_site") && t === "service" && c.source !== c.target) return "call";
     if (k === "gateway" && (t === "service" || t === "static_site")) return "route";
+    if (k === "api_gateway" && t === "service") return "route";
     if (k === "domain" && t === "gateway") return "record";
     return null;
   };
@@ -97,7 +98,9 @@ export default function App() {
       // the first route takes every path; the next ones get a path named after their target
       const routed = graph!.relations.some((r) => r.kind === "route" && r.source === c.source);
       const target = nodeOf(c.target)!;
-      canvasEdit.run({ op: "route", gateway: nodeOf(c.source)!.name, target: target.id, path: routed ? `/${target.name}` : "/" });
+      // an API gateway has no catch-all: every route gets a path
+      const first = !routed && kindOf(c.source) === "gateway";
+      canvasEdit.run({ op: "route", gateway: nodeOf(c.source)!.name, target: target.id, path: first ? "/" : `/${target.name}` });
     }
     if (kind === "record") {
       // the domain itself first, then a name after the gateway
@@ -211,6 +214,7 @@ export default function App() {
           <>
             <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-gateway" />gateway</span>
             <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-domain" />domain</span>
+            <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-api" />API gateway</span>
           </>
         )}
         <span className="flex items-center gap-1.5"><span className="size-2 rounded-full border border-dashed border-service" />worker</span>

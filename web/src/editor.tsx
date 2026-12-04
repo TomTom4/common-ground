@@ -185,7 +185,7 @@ function ReadOnly({ label: text, value }: { label: string; value: string }) {
 
 // --- add dialog -------------------------------------------------------------
 
-type Kind = "service" | "worker" | "job" | "database" | "static_site" | "cache" | "bucket" | "queue" | "topic" | "gateway" | "domain";
+type Kind = "service" | "worker" | "job" | "database" | "static_site" | "cache" | "bucket" | "queue" | "topic" | "gateway" | "domain" | "api_gateway";
 const KINDS: { kind: Kind; label: string }[] = [
   { kind: "service", label: "Service" },
   { kind: "worker", label: "Worker" },
@@ -198,6 +198,7 @@ const KINDS: { kind: Kind; label: string }[] = [
   { kind: "static_site", label: "Static site" },
   { kind: "gateway", label: "Gateway" },
   { kind: "domain", label: "Domain" },
+  { kind: "api_gateway", label: "API gateway" },
 ];
 export const SITE_FRAMEWORKS = ["vanilla", "react", "vue"];
 
@@ -219,6 +220,8 @@ export function AddDialog({ onClose, onDone, kinds }: { onClose: () => void; onD
   const [size, setSize] = useState(SIZES[0]);
   const [cdn, setCdn] = useState(false);
   const [dnsName, setDnsName] = useState("");
+  const [keys, setKeys] = useState(true);
+  const [quota, setQuota] = useState(0);
 
   useEffect(() => {
     const esc = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -249,6 +252,8 @@ export function AddDialog({ onClose, onDone, kinds }: { onClose: () => void; onD
               ? { op: "add_gateway", name, cdn }
               : kind === "domain"
               ? { op: "add_domain", name, dns_name: dnsName }
+              : kind === "api_gateway"
+              ? { op: "add_api_gateway", name, keys, quota }
               : { op: "add_static_site", name, framework: siteFramework };
     if (await run(edit)) onClose();
   };
@@ -291,7 +296,7 @@ export function AddDialog({ onClose, onDone, kinds }: { onClose: () => void; onD
               autoFocus
               className={control}
               value={name}
-              placeholder={`ex: ${{ service: "orders", database: "main", static_site: "web", worker: "mailer", job: "report", cache: "sessions", bucket: "uploads", queue: "jobs", topic: "orders", gateway: "front", domain: "shop" }[kind]}`}
+              placeholder={`ex: ${{ service: "orders", database: "main", static_site: "web", worker: "mailer", job: "report", cache: "sessions", bucket: "uploads", queue: "jobs", topic: "orders", gateway: "front", domain: "shop", api_gateway: "public" }[kind]}`}
               onChange={(e) => setName(e.target.value)}
             />
           )}
@@ -337,6 +342,17 @@ export function AddDialog({ onClose, onDone, kinds }: { onClose: () => void; onD
             <Select label="CDN" value={cdn ? "on" : "off"} options={ON_OFF} onChange={(v) => setCdn(v === "on")} />
             <p className="-mt-2 text-xs text-muted-foreground">
               One public address in front of your apps and sites. The CDN caches what they serve, close to users.
+            </p>
+          </>
+        )}
+        {kind === "api_gateway" && (
+          <>
+            <div className="grid grid-cols-2 gap-3">
+              <Select label="API keys" value={keys ? "on" : "off"} options={ON_OFF} onChange={(v) => setKeys(v === "on")} />
+              <NumberField label="Quota (requests/min per key)" value={quota} onChange={setQuota} />
+            </div>
+            <p className="-mt-2 text-xs text-muted-foreground">
+              The public face of your APIs: callers send an API key, each key gets so many calls a minute (0 = no limit).
             </p>
           </>
         )}
@@ -393,6 +409,7 @@ const SETTABLE: Record<ConceptNode["kind"], string[]> = {
   topic: [],
   gateway: ["cdn"],
   domain: [],
+  api_gateway: ["keys", "quota"],
   worker: ["instances", "image"],
   job: ["schedule", "image"],
 };
@@ -409,6 +426,7 @@ const KIND_NAME: Record<ConceptNode["kind"], string> = {
   topic: "topic",
   gateway: "gateway",
   domain: "domain",
+  api_gateway: "API gateway",
   worker: "worker",
   job: "job",
 };
@@ -496,6 +514,12 @@ export function ConceptPanel({ concept, graph, placeholderImage, onClose, onDone
             <Select label="CDN" value={draft.cdn ? "on" : "off"} options={ON_OFF} onChange={(v) => set("cdn")(v === "on")} />
           )}
           {kind === "domain" && <ReadOnly label="DNS name" value={String(concept.props.dns_name)} />}
+          {kind === "api_gateway" && (
+            <div className="grid grid-cols-2 gap-3">
+              <Select label="API keys" value={draft.keys ? "on" : "off"} options={ON_OFF} onChange={(v) => set("keys")(v === "on")} />
+              <NumberField label="Quota (requests/min per key)" value={Number(draft.quota)} onChange={set("quota")} />
+            </div>
+          )}
           {SETTABLE[concept.kind].length > 0 && (
             <Button
               className="self-start"
@@ -513,7 +537,7 @@ export function ConceptPanel({ concept, graph, placeholderImage, onClose, onDone
       {isApp && <Links service={concept} graph={graph} run={run} busy={busy} target="bucket" />}
       {isApp && <Links service={concept} graph={graph} run={run} busy={busy} target="queue" />}
       {isApp && <Links service={concept} graph={graph} run={run} busy={busy} target="topic" />}
-      {kind === "gateway" && <Routes gateway={concept} graph={graph} run={run} busy={busy} />}
+      {(kind === "gateway" || kind === "api_gateway") && <Routes gateway={concept} graph={graph} run={run} busy={busy} />}
       {kind === "gateway" && <PointedBy gateway={concept} graph={graph} />}
       {kind === "domain" && <Names domain={concept} graph={graph} run={run} busy={busy} />}
       {isApp && <Caches service={concept} graph={graph} run={run} busy={busy} />}
@@ -547,14 +571,17 @@ function Routes({ gateway, graph, run, busy }: { gateway: ConceptNode; graph: Gr
     .filter((r) => r.kind === "route" && r.source === gateway.id)
     .sort((a, b) => String(a.props.path).localeCompare(String(b.props.path)));
   const name = (id: string) => graph.nodes.find((n) => n.id === id)?.name ?? id;
-  const free = graph.nodes.filter((n) => (n.kind === "service" || n.kind === "static_site") && !routes.some((r) => r.target === n.id));
+  const api = gateway.kind === "api_gateway"; // fronts services only, and has no catch-all "/"
+  const free = graph.nodes.filter((n) => (n.kind === "service" || (!api && n.kind === "static_site")) && !routes.some((r) => r.target === n.id));
   const [target, setTarget] = useState("");
-  const [path, setPath] = useState(routes.length ? "" : "/");
+  const [path, setPath] = useState(routes.length || api ? "" : "/");
   return (
     <section className="flex flex-col gap-3">
       <Heading>Routes</Heading>
       <ul aria-label="Routes" className="flex flex-col gap-2">
-        {routes.length === 0 && <li className="text-sm text-muted-foreground">Nothing yet: route "/" first</li>}
+        {routes.length === 0 && (
+          <li className="text-sm text-muted-foreground">{api ? "Nothing yet: route a path to a service" : 'Nothing yet: route "/" first'}</li>
+        )}
         {routes.map((r) => (
           <li key={r.target} className="flex items-center gap-2">
             <span className="font-mono text-xs">{String(r.props.path)}</span>
@@ -570,7 +597,7 @@ function Routes({ gateway, graph, run, busy }: { gateway: ConceptNode; graph: Gr
       {free.length > 0 && (
         <div className="flex flex-col gap-2">
           <select aria-label="Route to" className={cn(control, "h-8")} value={target} onChange={(e) => setTarget(e.target.value)}>
-            <option value="">App or site…</option>
+            <option value="">{api ? "App…" : "App or site…"}</option>
             {free.map((n) => (
               <option key={n.id} value={n.id}>
                 {n.name}

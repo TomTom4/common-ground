@@ -23,6 +23,7 @@
   --queue: #7c3aed;
   --topic: #c026d3;
   --gateway: #0891b2;
+  --api: #0e7490;
   --domain: #4d7c0f;
   --grid: #eeeef2;
   --radius: 0.875rem;
@@ -48,6 +49,7 @@
   --queue: #c084fc;
   --topic: #f0abfc;
   --gateway: #22d3ee;
+  --api: #67e8f9;
   --domain: #bef264;
   --grid: #1f222a;
 }
@@ -72,6 +74,7 @@
   --color-queue: var(--queue);
   --color-topic: var(--topic);
   --color-gateway: var(--gateway);
+  --color-api: var(--api);
   --color-domain: var(--domain);
 }
 

@@ -1,6 +1,6 @@
 export type ConceptNode = {
   id: string;
-  kind: "service" | "database" | "static_site" | "third_party" | "cache" | "bucket" | "queue" | "worker" | "job" | "topic" | "gateway" | "domain";
+  kind: "service" | "database" | "static_site" | "third_party" | "cache" | "bucket" | "queue" | "worker" | "job" | "topic" | "gateway" | "domain" | "api_gateway";
   name: string;
   props: Record<string, unknown>;
   source_refs: { path: string; address: string }[];
@@ -60,7 +60,8 @@ export type Edit =
   | { op: "unroute"; gateway: string; target: string }
   | { op: "add_domain"; name: string; dns_name: string }
   | { op: "point_domain"; domain: string; gateway: string; subdomain: string }
-  | { op: "unpoint_domain"; domain: string; gateway: string };
+  | { op: "unpoint_domain"; domain: string; gateway: string }
+  | { op: "add_api_gateway"; name: string; keys: boolean; quota: number };
 export type EditResult = { created: string[]; changed: string[]; deleted: string[]; notes: string[] };
 
 export async function postEdit(edit: Edit): Promise<EditResult> {
