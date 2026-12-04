@@ -15,7 +15,7 @@ from typing import Any
 from common_ground.concepts import ConceptGraph, Kind, Node, Relation, RelationKind, SourceRef
 from common_ground.config import Config
 from common_ground.providers import atlas
-from common_ground.providers.common import (EnvVar, add_app_relations, app_id, add_bucket_links, add_cache_links, add_queue_links,
+from common_ground.providers.common import (EnvVar, add_app_relations, app_id, add_bucket_links, add_cache_links, add_queue_links, add_topic_links,
                                             bucket_env, env_prefix, env_refs,
                                             config_keys, secret_env,
                                             secret_label, site_config_local, url_env)
@@ -749,14 +749,9 @@ def _add_topics(graph: ConceptGraph, resources: list[Resource], envs: dict[str, 
     own = {q: t for q, t in _subscriber_queues(resources).items() if t in topics}
     links = {}
     for app, vars_ in envs.items():
-        found = {}
-        for topic, names in env_refs(vars_, TOPIC, set(topics)).items():
-            found[topic] = ("publish", names)
-        for queue, names in env_refs(vars_, QUEUE, set(own)).items():
-            sent = found.get(own[queue], ("", []))[1]
-            found[own[queue]] = ("subscribe", sorted(set(sent) | set(names)))
-        links[app] = found
-    add_queue_links(graph, links, "topic")
+        links[app] = [(topic, "publish", names) for topic, names in env_refs(vars_, TOPIC, set(topics)).items()]
+        links[app] += [(own[queue], "subscribe", names) for queue, names in env_refs(vars_, QUEUE, set(own)).items()]
+    add_topic_links(graph, links)
 
 
 def render_topic(name: str, region: str) -> str:
@@ -772,10 +767,10 @@ def _own_queue(topic: str, app: str) -> str:
     return f"{topic}_{app}"
 
 
-def topic_grants(resources: list[Resource], app: str, topic: str) -> list[Resource]:
-    """The app's policies on the topic, and its own queue with what subscribes it (they go with the link)."""
-    queues = [q for q, t in _subscriber_queues(resources).items() if t == topic]
-    policies = _role_policies(resources, app, f"{TOPIC}.{topic}.")
+def topic_grants(resources: list[Resource], app: str, topic: str, mode: str | None = None) -> list[Resource]:
+    """The app's policies on the topic, and its own queue with what subscribes it (they go with the link); of one mode, or both."""
+    queues = [q for q, t in _subscriber_queues(resources).items() if t == topic] if mode != "publish" else []
+    policies = _role_policies(resources, app, f"{TOPIC}.{topic}.") if mode != "subscribe" else []
     mine = []
     for q in queues:
         found = _role_policies(resources, app, f"{QUEUE}.{q}.")
@@ -837,8 +832,8 @@ resource "{QUEUE_POLICY}" "{q}" {{
   }})
 }}
 
-resource "{ROLE_POLICY}" "{app}_{topic}" {{
-  name = "{app}-{topic}"
+resource "{ROLE_POLICY}" "{app}_{topic}_receive" {{
+  name = "{app}-{topic}-receive"
   role = {ROLE}.{role}.id
   policy = jsonencode({{
     Version = "2012-10-17"
@@ -857,9 +852,9 @@ def patch_link_topic(doc, app: str, topic: str, mode: str):
     return doc.set_object_key(("locals",), env_local(app), topic_env(topic, mode), ref)
 
 
-def patch_unlink_topic(doc, resources: list[Resource], app: str, topic: str):
+def patch_unlink_topic(doc, resources: list[Resource], app: str, topic: str, mode: str | None = None):
     queues = [q for q, t in _subscriber_queues(resources).items() if t == topic]
-    refs = [f"{TOPIC}.{topic}."] + [f"{QUEUE}.{q}." for q in queues]
+    refs = ([f"{TOPIC}.{topic}."] if mode != "subscribe" else []) + ([f"{QUEUE}.{q}." for q in queues] if mode != "publish" else [])
     return doc.remove_object_keys(("locals",), env_local(app), lambda k, v: any(r in v for r in refs))
 
 

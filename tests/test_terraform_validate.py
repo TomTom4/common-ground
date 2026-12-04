@@ -66,6 +66,7 @@ def test_every_concept_validates(provider, tmp_path):
         LinkTopic("mailer", "orders", mode="subscribe"),
         LinkTopic("indexer", "orders", mode="subscribe"),
         LinkTopic("report", "orders", mode="publish"),
+        LinkTopic("api", "orders", mode="subscribe"),  # publishes and reads its own topic
     ] + ([  # the edge: GCP only for now
         AddGateway("front", cdn=True),
         Route("front", "static_site:web"),

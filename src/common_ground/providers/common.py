@@ -220,6 +220,13 @@ def add_queue_links(graph: ConceptGraph, links: dict[str, dict[str, tuple[str, l
 TOPIC_MODES = ("publish", "subscribe")
 
 
+def add_topic_links(graph: ConceptGraph, links: dict[str, list[tuple[str, str, list[str]]]]) -> None:
+    """links: app -> [(topic, mode, env names)]. An app may both publish to a topic and subscribe to it: one link each."""
+    for app, found in links.items():
+        for topic, mode, names in sorted(found):
+            graph.link(Relation(RelationKind.LINK, app_id(graph, app), f"topic:{topic}", {"mode": mode, "env": names}))
+
+
 @dataclass(frozen=True)
 class ApiGatewayState:
     """Everything an API gateway's code is written from."""

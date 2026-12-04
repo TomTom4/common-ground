@@ -710,8 +710,8 @@ def test_topic_scenario(empty):
     assert not [i for i in ids(empty) if i.startswith("queue:")]  # a subscriber's own queue is not a Queue
     fmt_clean(empty)
 
-    apply(empty, LinkTopic("api", "orders", mode="subscribe"))  # linking again changes the mode
-    assert relations(empty)[("link", "service:api", "topic:orders")]["mode"] == "subscribe"
+    apply(empty, LinkTopic("api", "orders", mode="subscribe"))  # it now reads its own messages too
+    assert topic_links(empty, "service:api") == [("publish", (env["publish"],)), ("subscribe", (env["subscribe"],))]
     assert subscriptions(empty) == 3
 
     with pytest.raises(EditError) as e:
@@ -730,6 +730,45 @@ def test_topic_scenario(empty):
     assert sorted(p.name for p in (empty / "infra").iterdir()) == ["providers.tf"]
 
 
+def topic_links(repo, app):
+    g = extract(repo)
+    return sorted((r.props["mode"], tuple(r.props["env"])) for r in g.relations_from(app) if r.target.startswith("topic:"))
+
+
+def test_an_app_can_publish_and_subscribe_to_one_topic(empty):
+    """Drop on a topic's left: publish; on its right: subscribe. One app may do both."""
+    env = TOPIC_ENV[provider_of(empty)]
+    apply(empty, AddService("api", framework="fastapi"))
+    apply(empty, AddTopic("orders"))
+    apply(empty, LinkTopic("api", "orders", mode="publish"))
+    apply(empty, LinkTopic("api", "orders", mode="subscribe"))  # adds, keeps publishing
+    assert topic_links(empty, "service:api") == [("publish", (env["publish"],)), ("subscribe", (env["subscribe"],))]
+    assert subscriptions(empty) == 1
+    fmt_clean(empty)
+
+    with pytest.raises(EditError) as e:
+        apply(empty, LinkTopic("api", "orders", mode="subscribe"))
+    assert e.value.code == "ALREADY_LINKED"
+
+    apply(empty, UnlinkTopic("api", "orders", mode="publish"))  # one mode goes, the other stays
+    assert topic_links(empty, "service:api") == [("subscribe", (env["subscribe"],))]
+    assert subscriptions(empty) == 1
+    with pytest.raises(EditError) as e:
+        apply(empty, UnlinkTopic("api", "orders", mode="publish"))
+    assert e.value.code == "NOT_LINKED"
+    apply(empty, LinkTopic("api", "orders", mode="publish"))
+    apply(empty, UnlinkTopic("api", "orders", mode="subscribe"))
+    assert topic_links(empty, "service:api") == [("publish", (env["publish"],))]
+    assert subscriptions(empty) == 0
+
+    apply(empty, LinkTopic("api", "orders", mode="subscribe"))
+    apply(empty, UnlinkTopic("api", "orders"))  # no mode: both go
+    assert topic_links(empty, "service:api") == []
+    apply(empty, Remove("topic:orders"))
+    apply(empty, Remove("service:api"))
+    assert sorted(p.name for p in (empty / "infra").iterdir()) == ["providers.tf"]
+
+
 @pytest.mark.parametrize("edit, code", [
     (AddTopic("Bad Name"), "INVALID_NAME"),
     (AddTopic("q"), "ALREADY_EXISTS"),  # topics and queues share a name space
@@ -737,6 +776,7 @@ def test_topic_scenario(empty):
     (LinkTopic("api", "t", mode="send"), "INVALID_VALUE"),
     (LinkTopic("api", "ghost"), "UNKNOWN_NODE"),
     (UnlinkTopic("api", "t"), "NOT_LINKED"),
+    (UnlinkTopic("api", "t", mode="send"), "INVALID_VALUE"),
 ])
 def test_topic_refusals(empty, edit, code):
     apply(empty, AddService("api", framework="fastapi"))

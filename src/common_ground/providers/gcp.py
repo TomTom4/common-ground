@@ -12,7 +12,7 @@ from common_ground.providers import atlas, gcp_edge
 from common_ground.providers.gcp_edge import (API_GATEWAY, DOMAIN, GATEWAY, api_gateway_file,  # noqa: F401  (provider API)
                                               companion, domain_file, gateway_file, remove_domain, remove_record,
                                               render_api_gateway, render_domain, render_gateway, render_record)
-from common_ground.providers.common import (EnvVar, add_app_relations, app_id, add_bucket_links, add_cache_links, add_queue_links,
+from common_ground.providers.common import (EnvVar, add_app_relations, app_id, add_bucket_links, add_cache_links, add_queue_links, add_topic_links,
                                             bucket_env, env_prefix, env_refs,
                                             config_keys, secret_env,
                                             secret_label, site_config_local, url_env)
@@ -789,16 +789,11 @@ def _add_topics(graph: ConceptGraph, resources: list[Resource], envs: dict[str, 
     for label, r in topics.items():
         graph.add(Node.create(Kind.TOPIC, label, {}, [SourceRef(r.path, r.address)]))
     subs = {s: t for s, t in _subscriptions(resources).items() if t in topics}
-    links: dict[str, dict[str, tuple[str, list[str]]]] = {}
+    links: dict[str, list[tuple[str, str, list[str]]]] = {}
     for app, vars_ in envs.items():
-        found: dict[str, tuple[str, list[str]]] = {}
-        for topic, names in env_refs(vars_, TOPIC, set(topics)).items():
-            found[topic] = ("publish", names)
-        for sub, names in env_refs(vars_, SUBSCRIPTION, set(subs)).items():
-            sent = found.get(subs[sub], ("", []))[1]
-            found[subs[sub]] = ("subscribe", sorted(set(sent) | set(names)))
-        links[app] = found
-    add_queue_links(graph, links, "topic")
+        links[app] = [(topic, "publish", names) for topic, names in env_refs(vars_, TOPIC, set(topics)).items()]
+        links[app] += [(subs[sub], "subscribe", names) for sub, names in env_refs(vars_, SUBSCRIPTION, set(subs)).items()]
+    add_topic_links(graph, links)
 
 
 def render_topic(name: str, region: str) -> str:
@@ -815,12 +810,12 @@ def _own_subscription(topic: str, app: str) -> str:
     return f"{topic}_{app}"
 
 
-def topic_grants(resources: list[Resource], app: str, topic: str) -> list[Resource]:
-    """The app's grants on the topic, and the subscription it reads from (it goes with the link)."""
+def topic_grants(resources: list[Resource], app: str, topic: str, mode: str | None = None) -> list[Resource]:
+    """The app's grants on the topic, and the subscription it reads from (it goes with the link); of one mode, or both."""
     subs = {s for s, t in _subscriptions(resources).items() if t == topic}
     grants = [r for r in resources if _is_member(str(r.body.get("member", "")), app)
-              and ((r.type == TOPIC_IAM and f"{TOPIC}.{topic}." in str(r.body.get("topic", "")))
-                   or (r.type == SUBSCRIPTION_IAM
+              and ((mode != "subscribe" and r.type == TOPIC_IAM and f"{TOPIC}.{topic}." in str(r.body.get("topic", "")))
+                   or (mode != "publish" and r.type == SUBSCRIPTION_IAM
                        and any(f"{SUBSCRIPTION}.{s}." in str(r.body.get("subscription", "")) for s in subs)))]
     mine = {s for s in subs if any(f"{SUBSCRIPTION}.{s}." in str(g.body.get("subscription", "")) for g in grants)}
     return grants + [r for r in resources if r.type == SUBSCRIPTION and r.label in mine]
@@ -857,9 +852,9 @@ def patch_link_topic(doc, app: str, topic: str, mode: str):
     return doc.append_child_block(_containers(doc, app), render_env(topic_env(topic, mode), ref))
 
 
-def patch_unlink_topic(doc, resources: list[Resource], app: str, topic: str):
+def patch_unlink_topic(doc, resources: list[Resource], app: str, topic: str, mode: str | None = None):
     subs = [s for s, t in _subscriptions(resources).items() if t == topic]
-    refs = [f"{TOPIC}.{topic}."] + [f"{SUBSCRIPTION}.{s}." for s in subs]
+    refs = ([f"{TOPIC}.{topic}."] if mode != "subscribe" else []) + ([f"{SUBSCRIPTION}.{s}." for s in subs] if mode != "publish" else [])
     return doc.remove_child_blocks(_containers(doc, app), "env", lambda t: any(r in t for r in refs))
 
 

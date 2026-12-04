@@ -204,7 +204,7 @@ class AddTopic:
 
 @dataclass(frozen=True)
 class LinkTopic:
-    """The app publishes to the topic, or subscribes to it with its own subscription. Linking again changes the mode."""
+    """The app publishes to the topic, or subscribes to it with its own subscription. It may do both: link once per mode."""
 
     service: str
     topic: str
@@ -213,8 +213,11 @@ class LinkTopic:
 
 @dataclass(frozen=True)
 class UnlinkTopic:
+    """Drops one mode of the link (publish or subscribe), or the whole link when no mode is given."""
+
     service: str
     topic: str
+    mode: str | None = None
 
 
 @dataclass(frozen=True)
@@ -967,36 +970,44 @@ def _plan_link_topic(e: LinkTopic, graph: ConceptGraph, repo: Path, config: Conf
     blocks = prov.render_topic_link(resources, svc.name, topic.name, e.mode)
     if blocks is None:
         raise EditError("UNSUPPORTED_LAYOUT", f"{svc.id} has no task role to grant topic access to; add task_role_arn")
+    if e.mode in _topic_modes(graph, svc.id, topic.id):
+        raise EditError("ALREADY_LINKED", f"{svc.id} already does {e.mode} on {topic.id}")
     docs = _Docs(repo)
-    _drop_grants(docs, repo, config, svc.name, topic.name, prov.topic_grants)  # and its old subscription
     rel = svc.source_refs[0].path
-    doc = docs.get(rel)
-    if _relation(graph, RelationKind.LINK, svc.id, topic.id):
-        doc = prov.patch_unlink_topic(doc, resources, svc.name, topic.name)  # the env var changes with the mode
-    doc = prov.patch_link_topic(doc, svc.name, topic.name, e.mode)
+    doc = prov.patch_link_topic(docs.get(rel), svc.name, topic.name, e.mode)
     docs.set(rel, doc.append_block(blocks))
 
     expected = graph.copy()
-    expected.unlink(svc.id, topic.id)
     expected.link(Relation(RelationKind.LINK, svc.id, topic.id,
                            {"mode": e.mode, "env": [prov.topic_env(topic.name, e.mode)]}))
     return _Plan(docs.writes(), expected)
 
 
+def _topic_modes(graph: ConceptGraph, app: str, topic: str) -> set[str]:
+    return {str(r.props.get("mode")) for r in graph.relations_from(app) if r.kind == RelationKind.LINK and r.target == topic}
+
+
 def _plan_unlink_topic(e: UnlinkTopic, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
     svc = _app(graph, e.service)
     topic = _existing(graph, f"{Kind.TOPIC}:{e.topic}")
-    if not _relation(graph, RelationKind.LINK, svc.id, topic.id):
-        raise EditError("NOT_LINKED", f"{svc.id} does not use {topic.id}")
+    if e.mode is not None:
+        _check_choice("mode", e.mode, TOPIC_MODES)
+    modes = _topic_modes(graph, svc.id, topic.id)
+    if not modes or (e.mode is not None and e.mode not in modes):
+        raise EditError("NOT_LINKED", f"{svc.id} does not {e.mode or 'use'} {topic.id}")
     prov = _prov(config)
     resources = read_dir(repo / config.paths.infra, repo)
     docs = _Docs(repo)
-    _drop_grants(docs, repo, config, svc.name, topic.name, prov.topic_grants)
+    for g in prov.topic_grants(resources, svc.name, topic.name, e.mode):
+        docs.set(g.path, docs.get(g.path).remove_block(("resource", g.type, g.label)))
     rel = svc.source_refs[0].path
-    docs.set(rel, prov.patch_unlink_topic(docs.get(rel), resources, svc.name, topic.name))
+    docs.set(rel, prov.patch_unlink_topic(docs.get(rel), resources, svc.name, topic.name, e.mode))
 
     expected = graph.copy()
     expected.unlink(svc.id, topic.id)
+    for r in graph.relations_from(svc.id):
+        if r.kind == RelationKind.LINK and r.target == topic.id and e.mode is not None and r.props.get("mode") != e.mode:
+            expected.link(r)
     return _Plan(docs.writes(), expected)
 
 
