@@ -1,5 +1,5 @@
 import { BaseEdge, EdgeLabelRenderer, Handle, MarkerType, Position, type EdgeProps, type Edge, type Node, type NodeProps } from "@xyflow/react";
-import { Lock, Monitor } from "lucide-react";
+import { Globe, Lock, Monitor } from "lucide-react";
 import type { ConceptNode } from "@/api";
 import type { ConceptData, Point, RoutedData, ZoneData } from "@/layout";
 import { cn } from "@/lib/utils";
@@ -147,17 +147,25 @@ export function ConceptCard({ data }: NodeProps<Node<ConceptData>>) {
       <div className="flex items-center gap-2">
         <span className={cn("size-2 shrink-0 rounded-full", style.dot)} />
         <span className="truncate font-semibold">{c.name}</span>
+        <span className="ml-auto flex shrink-0 items-center gap-1">
         {c.kind === "service" && data.placeholderImage && c.props.image === data.placeholderImage && (
-          <span className="ml-auto shrink-0 rounded-full bg-site/15 px-2 py-0.5 text-[10px] font-medium text-foreground" title="Runs the cloud's sample image: set your own in the panel">
+          <span className="shrink-0 rounded-full bg-site/15 px-2 py-0.5 text-[10px] font-medium text-foreground" title="Runs the cloud's sample image: set your own in the panel">
             sample image
           </span>
         )}
+        {(c.kind === "static_site" || (c.kind === "service" && c.props.exposure === "public")) && (
+          <span className="flex shrink-0 items-center gap-1 rounded-full bg-site/15 px-2 py-0.5 text-[10px] font-medium text-foreground" title="Anyone on the internet can reach it">
+            <Globe className="size-3" />
+            public
+          </span>
+        )}
         {c.props.ui === "ssr" && (
-          <span className="ml-auto flex shrink-0 items-center gap-1 rounded-full bg-service/10 px-2 py-0.5 text-[10px] font-medium text-service" title="Renders HTML itself (server-side or hybrid)">
+          <span className="flex shrink-0 items-center gap-1 rounded-full bg-service/10 px-2 py-0.5 text-[10px] font-medium text-service" title="Renders HTML itself (server-side or hybrid)">
             <Monitor className="size-3" />
             serves UI
           </span>
         )}
+        </span>
       </div>
       <div className="mt-0.5 truncate text-xs text-muted-foreground">{subtitle(c)}</div>
       <div className="truncate text-[11px] font-medium text-muted-foreground/70">{product(c)}</div>

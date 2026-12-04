@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("a GCP repo shows every concept: files on top, users reach -> apps -> data, third parties under, with tidy links", async ({ page }) => {
+test("a GCP repo shows every concept: files on top, apps -> data, third parties under, with tidy links", async ({ page }) => {
   await page.goto("http://127.0.0.1:4400/");
   for (const text of ["orders", "billing", "main", "analytics", "web", "stripe", "sendgrid", "sessions",
     "FastAPI · public", "Django · internal", "Postgres · medium", "MySQL · small", "Static site · React", "serves UI",
@@ -15,7 +15,10 @@ test("a GCP repo shows every concept: files on top, users reach -> apps -> data,
 
   // the middle reads left to right; files & messages above it, third parties under it
   const box = async (name: string) => (await page.getByText(name, { exact: true }).boundingBox())!;
-  const zones = ["Files & messages", "Users reach", "Apps", "Data", "Third parties"];
+  const zones = ["Files & messages", "Apps", "Data", "Third parties"];
+  await expect(page.getByText("Users reach", { exact: true })).toHaveCount(0);
+  // public apps say so on their card
+  for (const name of ["orders", "web"]) await expect(page.locator(".react-flow__node-concept").filter({ hasText: name }).first().getByText("public", { exact: true })).toBeVisible();
   for (const z of zones) await expect(page.getByText(z, { exact: true })).toBeVisible();
   expect((await box("web")).x).toBeLessThan((await box("billing")).x);
   expect((await box("billing")).x).toBeLessThan((await box("main")).x);

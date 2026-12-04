@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import App from "./App";
@@ -63,6 +63,22 @@ test("extracted nodes are drawn with their stack, and the empty state is gone", 
   expect(screen.getByText("main")).toBeInTheDocument();
   expect(screen.getByText("Postgres · medium")).toBeInTheDocument();
   expect(screen.queryByText("Nothing here yet")).not.toBeInTheDocument();
+});
+
+test("public apps carry a public tag: sites and public services, not internal ones", async () => {
+  responses["/api/graph?level=1"] = {
+    level: 1,
+    nodes: [
+      { id: "service:orders", kind: "service", name: "orders", props: { framework: "fastapi", exposure: "public" }, source_refs: [] },
+      { id: "service:billing", kind: "service", name: "billing", props: { framework: "django", exposure: "internal" }, source_refs: [] },
+      { id: "static_site:web", kind: "static_site", name: "web", props: { framework: "react" }, source_refs: [] },
+    ],
+    relations: [],
+  };
+  render(<App />);
+  const cardOf = async (name: string) => (await screen.findByText(name)).closest("[role=button]") as HTMLElement;
+  for (const name of ["orders", "web"]) expect(within(await cardOf(name)).getByText("public", { exact: true })).toBeInTheDocument();
+  expect(within(await cardOf("billing")).queryByText("public", { exact: true })).toBeNull();
 });
 
 test("an extraction error is shown with its code", async () => {

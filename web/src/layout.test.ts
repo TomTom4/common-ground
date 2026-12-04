@@ -37,10 +37,10 @@ const GRAPH: Graph = {
 };
 
 describe("zones", () => {
-  test("users reach: static sites and public services; apps: internal services and workers", () => {
+  test("every app is in apps, public or not: sites, services, workers, jobs", () => {
     const zone = (id: string) => zoneOf(GRAPH.nodes.find((n) => n.id === id)!);
-    expect(zone("static_site:web")).toBe("users");
-    expect(zone("service:orders")).toBe("users"); // public
+    expect(zone("static_site:web")).toBe("apps");
+    expect(zone("service:orders")).toBe("apps"); // public: a tag on its card says so
     expect(zone("service:api")).toBe("apps"); // internal
     expect(zone("service:billing")).toBe("apps"); // serves UI, but internal: nobody reaches it
     expect(zoneOf(node("worker", "mailer"))).toBe("apps");
@@ -58,9 +58,9 @@ describe("zones", () => {
     expect(zoneOf(node("third_party", "stripe"))).toBe("outside");
   });
 
-  test("exposure alone decides: public is in users reach even behind a web app", () => {
-    expect(zoneOf(node("service", "orders", { exposure: "public", ui: "none" }))).toBe("users");
-    expect(zoneOf(node("service", "shop", { exposure: "public", ui: "ssr" }))).toBe("users");
+  test("the entry: domains, gateways and API gateways, what the internet hits first", () => {
+    expect(ZONE_LABELS.edge).toBe("Entry");
+    expect(Object.values(ZONE_LABELS)).not.toContain("Users reach");
   });
 });
 
@@ -195,11 +195,11 @@ function expectTidy(laid: Laid) {
   }
 }
 
-describe("layout: files & messages on top, users reach → apps → data in the middle, third parties at the bottom", async () => {
+describe("layout: files & messages on top, entry → apps → data in the middle, third parties at the bottom", async () => {
   const laid = await layoutGraph(BIG);
   const box = (id: string) => boxOf(laid, id);
   const ids = (kind: string) => BIG.nodes.filter((n) => n.kind === kind).map((n) => n.id);
-  const middle = BIG.nodes.filter((n) => ["users", "apps", "data"].includes(zoneOf(n))).map((n) => n.id);
+  const middle = BIG.nodes.filter((n) => ["apps", "data"].includes(zoneOf(n))).map((n) => n.id);
 
   test("every concept is placed, at card size", () => {
     expect(cardsOf(laid)).toHaveLength(BIG.nodes.length);
@@ -208,13 +208,12 @@ describe("layout: files & messages on top, users reach → apps → data in the 
 
   test("the panels, in reading order", () => {
     const zones = laid.nodes.filter((n) => n.type === "zone").map((n) => (n.data as { label: string }).label);
-    expect(zones).toEqual(["Files & messages", "Users reach", "Apps", "Data", "Third parties"]);
+    expect(zones).toEqual(["Files & messages", "Apps", "Data", "Third parties"]);
     for (const n of BIG.nodes) expect(inside(laid, n.id, ZONE_LABELS[zoneOf(n)]), n.id).toBe(true);
   });
 
-  test("the middle row reads left to right: users reach, apps, data", () => {
+  test("the middle row reads left to right: apps, data", () => {
     const right = (label: string) => panel(laid, label).x + panel(laid, label).width;
-    expect(right("Users reach")).toBeLessThan(panel(laid, "Apps").x);
     expect(right("Apps")).toBeLessThan(panel(laid, "Data").x);
   });
 
@@ -223,14 +222,14 @@ describe("layout: files & messages on top, users reach → apps → data in the 
     const bottom = Math.max(...middle.map((id) => box(id).y + CARD.height));
     for (const id of [...ids("bucket"), ...ids("queue")]) expect(box(id).y + CARD.height, id).toBeLessThan(top);
     for (const id of ids("third_party")) expect(box(id).y, id).toBeGreaterThan(bottom);
-    const [files, users, data, outside] = ["Files & messages", "Users reach", "Data", "Third parties"].map((l) => panel(laid, l));
+    const [files, apps, data, outside] = ["Files & messages", "Apps", "Data", "Third parties"].map((l) => panel(laid, l));
     for (const band of [files, outside]) {
-      expect(band.x).toBe(users.x);
+      expect(band.x).toBe(apps.x);
       expect(band.x + band.width).toBe(data.x + data.width);
     }
   });
 
-  test("sites first, then the public APIs they call, in users reach", () => {
+  test("sites first, then the APIs they call, in apps", () => {
     expect(box("static_site:web").x + CARD.width).toBeLessThan(box("service:orders").x);
     expect(box("service:orders").x).toBe(box("service:users").x);
   });
@@ -308,6 +307,8 @@ test("public APIs calling each other, and a call cycle, stay tidy", async () => 
   const laid = await layoutGraph(g);
   expect(laid.edges).toHaveLength(6);
   expect(boxOf(laid, "service:gateway").x).toBeLessThan(boxOf(laid, "service:zeta").x);
+  // the cycle is cut where it loops back: ledger, called by billing only, sits right of billing
+  expect(boxOf(laid, "service:billing").x).toBeLessThan(boxOf(laid, "service:ledger").x);
   expectTidy(laid);
 });
 
@@ -372,7 +373,7 @@ test("a link to a third party goes round the middle rather than cross the links 
   expect(crossings(laid)).toEqual([]);
 });
 
-test("domains and gateways: their own panel, left of users reach; a domain left of its gateway; labels name the path and the host", async () => {
+test("domains and gateways: the entry panel, left of apps; a domain left of its gateway; labels name the path and the host", async () => {
   const g: Graph = {
     level: 1,
     nodes: [
@@ -388,10 +389,10 @@ test("domains and gateways: their own panel, left of users reach; a domain left 
   };
   const laid = await layoutGraph(g);
   const zones = laid.nodes.filter((n) => n.type === "zone").map((n) => (n.data as { label: string }).label);
-  expect(zones).toEqual(["Domains & gateways", "Users reach", "Apps", "Data"]);
-  expect(inside(laid, "domain:shop", "Domains & gateways") && inside(laid, "gateway:front", "Domains & gateways")).toBe(true);
+  expect(zones).toEqual(["Entry", "Apps", "Data"]);
+  expect(inside(laid, "domain:shop", "Entry") && inside(laid, "gateway:front", "Entry")).toBe(true);
   const right = (label: string) => panel(laid, label).x + panel(laid, label).width;
-  expect(right("Domains & gateways")).toBeLessThan(panel(laid, "Users reach").x);
+  expect(right("Entry")).toBeLessThan(panel(laid, "Apps").x);
   expect(boxOf(laid, "domain:shop").x + CARD.width).toBeLessThan(boxOf(laid, "gateway:front").x);
   expect(edgeLabel(g.relations[0])).toBe("www.example.com");
   expect(edgeLabel(g.relations[2])).toBe("/api");

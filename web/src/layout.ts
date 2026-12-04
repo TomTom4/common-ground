@@ -1,10 +1,12 @@
 /**
  * The canvas layout, six panels:
  *
- *                                    Files & messages (buckets, queues, topics)
- *   Domains & gateways  ->  Users reach  ->  Apps (in call order)  ->  Data (databases, caches)
- *                                    Third parties
+ *                         Files & messages (buckets, queues, topics)
+ *   Entry (domains, gateways)  ->  Apps (sites first, then in call order)  ->  Data (databases, caches)
+ *                         Third parties
  *
+ * Whether an app is public is a tag on its card, not a place: a public app behind a gateway still
+ * sits with the apps, right of the gateway that routes to it.
  * Each direction means one thing: right = the way a request goes, then the data the app
  * stores, up = files and messages passed between apps, down = the outside world.
  *
@@ -23,17 +25,16 @@ import type { ConceptNode, ConceptRelation, Graph } from "@/api";
 export const CARD = { width: 200, height: 80 }; // name, stack, product
 export const MAX_PER_COLUMN = 4;
 
-export type Zone = "files" | "edge" | "users" | "apps" | "data" | "outside";
+export type Zone = "files" | "edge" | "apps" | "data" | "outside";
 export const ZONE_LABELS: Record<Zone, string> = {
   files: "Files & messages",
-  edge: "Domains & gateways",
-  users: "Users reach",
+  edge: "Entry",
   apps: "Apps",
   data: "Data",
   outside: "Third parties",
 };
-const PANELS: Zone[] = ["files", "edge", "users", "apps", "data", "outside"];
-const MIDDLE: Zone[] = ["edge", "users", "apps", "data"];
+const PANELS: Zone[] = ["files", "edge", "apps", "data", "outside"];
+const MIDDLE: Zone[] = ["edge", "apps", "data"];
 
 const PAD = { x: 24, top: 44, bottom: 24 }; // panel around its cards
 const TRACK = 12; // between two parallel links
@@ -55,7 +56,7 @@ export type ZoneData = { label: string; width: number; height: number };
 export type RoutedData = { points: Point[]; label?: LabelBox; relation: ConceptRelation };
 export type LaidOut = { nodes: Node<ConceptData | ZoneData>[]; edges: Edge<RoutedData>[] };
 
-/** Users reach = what users hit: static sites and public services. Exposure alone decides. */
+/** The entry is what the internet hits first; every app, public or not, sits with the apps. */
 export function zoneOf(c: ConceptNode): Zone {
   switch (c.kind) {
     case "domain":
@@ -63,9 +64,7 @@ export function zoneOf(c: ConceptNode): Zone {
     case "api_gateway":
       return "edge";
     case "static_site":
-      return "users";
     case "service":
-      return c.props.exposure === "public" ? "users" : "apps";
     case "worker":
     case "job":
       return "apps";
@@ -155,23 +154,32 @@ type Spot = { col: number; row: number };
 const avg = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
 const chunks = <T,>(xs: T[], n: number) => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, i * n + n));
 
-/** Call depth inside a group: 0 if no one in the group calls it. A call cycle is cut. */
+/** Call depth inside a group: 0 if no one in the group calls it. A call cycle is cut where it loops back:
+ *  walking the calls from the apps nobody calls, the call that returns to an app on the way is dropped. */
 function depths(ids: string[], relations: ConceptRelation[]): Map<string, number> {
   const inGroup = new Set(ids);
+  const calls = relations.filter((r) => r.kind === "call" && inGroup.has(r.source) && inGroup.has(r.target) && r.source !== r.target);
+  const callees = new Map<string, string[]>();
+  for (const r of calls) callees.set(r.source, [...(callees.get(r.source) ?? []), r.target].sort());
+  const back = new Set<string>();
+  const [onPath, seen] = [new Set<string>(), new Set<string>()];
+  const walk = (id: string) => {
+    seen.add(id);
+    onPath.add(id);
+    for (const c of callees.get(id) ?? []) {
+      if (onPath.has(c)) back.add(`${id}>${c}`);
+      else if (!seen.has(c)) walk(c);
+    }
+    onPath.delete(id);
+  };
+  const called = new Set(calls.map((r) => r.target));
+  [...ids.filter((id) => !called.has(id)), ...ids].forEach((id) => seen.has(id) || walk(id));
   const callers = new Map<string, string[]>();
-  for (const r of relations) {
-    if (r.kind === "call" && inGroup.has(r.source) && inGroup.has(r.target)) callers.set(r.target, [...(callers.get(r.target) ?? []), r.source]);
-  }
+  for (const r of calls) if (!back.has(`${r.source}>${r.target}`)) callers.set(r.target, [...(callers.get(r.target) ?? []), r.source]);
   const depth = new Map<string, number>();
-  const visiting = new Set<string>();
   const of = (id: string): number => {
-    if (depth.has(id)) return depth.get(id)!;
-    if (visiting.has(id)) return -1;
-    visiting.add(id);
-    const d = Math.max(0, ...(callers.get(id) ?? []).map((c) => of(c) + 1));
-    visiting.delete(id);
-    depth.set(id, d);
-    return d;
+    if (!depth.has(id)) depth.set(id, Math.max(0, ...(callers.get(id) ?? []).map((c) => of(c) + 1)));
+    return depth.get(id)!;
   };
   ids.forEach(of);
   return depth;
@@ -183,7 +191,7 @@ const byDepth = (zone: Zone, ids: string[], relations: ConceptRelation[]): Colum
   return Array.from({ length: max + 1 }, (_, d) => ({ zone, ids: ids.filter((id) => depth.get(id) === d) }));
 };
 
-/** Users reach (sites, then public APIs in call order), apps in call order, data. Ordered to cut crossings,
+/** The entry (domains, then gateways), apps (sites, then the others in call order), data. Ordered to cut crossings,
  *  then cut into columns of at most 4. */
 function columns(nodes: ConceptNode[], relations: ConceptRelation[], zone: (id: string) => Zone): Column[] {
   const ids = (z: Zone, kind?: (n: ConceptNode) => boolean) =>
@@ -191,9 +199,8 @@ function columns(nodes: ConceptNode[], relations: ConceptRelation[], zone: (id: 
   const logical: Column[] = [
     { zone: "edge" as Zone, ids: ids("edge", (n) => n.kind === "domain") }, // a domain points at a gateway
     { zone: "edge" as Zone, ids: ids("edge", (n) => n.kind === "gateway" || n.kind === "api_gateway") },
-    { zone: "users" as Zone, ids: ids("users", (n) => n.kind === "static_site") },
-    ...byDepth("users", ids("users", (n) => n.kind !== "static_site"), relations),
-    ...byDepth("apps", ids("apps"), relations),
+    { zone: "apps" as Zone, ids: ids("apps", (n) => n.kind === "static_site") },
+    ...byDepth("apps", ids("apps", (n) => n.kind !== "static_site"), relations),
     { zone: "data" as Zone, ids: ids("data") },
   ].filter((c) => c.ids.length > 0);
 

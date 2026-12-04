@@ -746,7 +746,7 @@ test("add an API gateway: keys on, a quota per key", async () => {
 test("an API gateway card says keys and quota, and its product", async () => {
   graph = APIS;
   render(<App />);
-  const card = (await screen.findByText("public")).closest("[role=button]") as HTMLElement;
+  const card = (await screen.findByText("public", { selector: ".font-semibold" })).closest("[role=button]") as HTMLElement;
   expect(within(card).getByText("API gateway · keys · 600/min")).toBeInTheDocument();
   expect(within(card).getByText("API Gateway")).toBeInTheDocument();
 });
@@ -755,7 +755,7 @@ test("an API gateway panel: keys off (and no quota), routes to services only", a
   graph = APIS;
   render(<App />);
   const u = user();
-  await u.click(await screen.findByText("public"));
+  await u.click(await screen.findByText("public", { selector: ".font-semibold" }));
   const panel = screen.getByRole("complementary", { name: "Edit public" });
   await u.selectOptions(within(panel).getByLabelText("API keys"), "off");
   await u.clear(within(panel).getByLabelText("Quota (requests/min per key)"));
