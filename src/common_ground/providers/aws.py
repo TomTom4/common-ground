@@ -139,6 +139,7 @@ def to_graph(resources: list[Resource], locals_: dict[str, tuple[Any, str]], rep
     add_cache_links(graph, envs, CACHE, set(caches))
     _add_buckets(graph, resources, envs, set(configs) | {n.name for n in graph.nodes_at(1) if n.kind is Kind.STATIC_SITE})
     _add_queues(graph, resources, envs)
+    _add_topics(graph, resources, envs)
     add_app_relations(graph, envs, configs, SERVICE, secrets)
     return graph
 
@@ -647,7 +648,8 @@ def _role_policies(resources: list[Resource], service: str, ref: str) -> list[Re
 
 
 def _add_queues(graph: ConceptGraph, resources: list[Resource], envs: dict[str, list[EnvVar]]) -> None:
-    queues = {r.label: r for r in resources if r.type == QUEUE}
+    own = _subscriber_queues(resources)  # a topic subscriber's own queue is part of the topic, not a Queue
+    queues = {r.label: r for r in resources if r.type == QUEUE and r.label not in own}
     for label, r in queues.items():
         graph.add(Node.create(Kind.QUEUE, label, {}, [SourceRef(r.path, r.address)]))
     links = {}
@@ -706,6 +708,158 @@ def patch_unlink_queue(doc, service: str, queue: str):
 
 def remove_queue(doc, name: str):
     return doc.remove_block(("resource", QUEUE, name))
+
+
+# ---- topics (fan-out): SNS, and one SQS queue per subscriber -------------------------
+
+TOPIC = "aws_sns_topic"
+TOPIC_SUBSCRIPTION = "aws_sns_topic_subscription"
+QUEUE_POLICY = "aws_sqs_queue_policy"
+
+
+def topic_file(name: str) -> str:
+    return f"{name}_topic.tf"
+
+
+def topic_env(topic: str, mode: str) -> str:
+    return f"{env_prefix(topic)}_{'TOPIC_ARN' if mode == 'publish' else 'QUEUE_URL'}"
+
+
+def _subscriber_queues(resources: list[Resource]) -> dict[str, str]:
+    """SQS queue label -> the SNS topic label it is subscribed to."""
+    out = {}
+    for r in resources:
+        if r.type == TOPIC_SUBSCRIPTION:
+            q = re.search(rf"{QUEUE}\.([\w-]+)\.", str(r.body.get("endpoint", "")))
+            t = re.search(rf"{TOPIC}\.([\w-]+)\.", str(r.body.get("topic_arn", "")))
+            if q and t:
+                out[q.group(1)] = t.group(1)
+    return out
+
+
+def _add_topics(graph: ConceptGraph, resources: list[Resource], envs: dict[str, list[EnvVar]]) -> None:
+    topics = {r.label: r for r in resources if r.type == TOPIC}
+    for label, r in topics.items():
+        graph.add(Node.create(Kind.TOPIC, label, {}, [SourceRef(r.path, r.address)]))
+    own = {q: t for q, t in _subscriber_queues(resources).items() if t in topics}
+    links = {}
+    for app, vars_ in envs.items():
+        found = {}
+        for topic, names in env_refs(vars_, TOPIC, set(topics)).items():
+            found[topic] = ("publish", names)
+        for queue, names in env_refs(vars_, QUEUE, set(own)).items():
+            sent = found.get(own[queue], ("", []))[1]
+            found[own[queue]] = ("subscribe", sorted(set(sent) | set(names)))
+        links[app] = found
+    add_queue_links(graph, links, "topic")
+
+
+def render_topic(name: str, region: str) -> str:
+    return f'''\
+# Topic (SNS): every subscriber gets its own copy of each message, in its own SQS queue.
+resource "{TOPIC}" "{name}" {{
+  name = "{name}"
+}}
+'''
+
+
+def _own_queue(topic: str, app: str) -> str:
+    return f"{topic}_{app}"
+
+
+def topic_grants(resources: list[Resource], app: str, topic: str) -> list[Resource]:
+    """The app's policies on the topic, and its own queue with what subscribes it (they go with the link)."""
+    queues = [q for q, t in _subscriber_queues(resources).items() if t == topic]
+    policies = _role_policies(resources, app, f"{TOPIC}.{topic}.")
+    mine = []
+    for q in queues:
+        found = _role_policies(resources, app, f"{QUEUE}.{q}.")
+        if found:
+            policies += [p for p in found if p not in policies]
+            mine.append(q)
+    parts = [r for r in resources for q in mine
+             if (r.type == QUEUE and r.label == q)
+             or (r.type == TOPIC_SUBSCRIPTION and f"{QUEUE}.{q}." in str(r.body.get("endpoint", "")))
+             or (r.type == QUEUE_POLICY and f"{QUEUE}.{q}." in str(r.body.get("queue_url", "")))]
+    return policies + parts
+
+
+def render_topic_link(resources: list[Resource], app: str, topic: str, mode: str) -> str | None:
+    role = _task_role(resources, app)
+    if role is None:
+        return None
+    if mode == "publish":
+        return f'''\
+resource "{ROLE_POLICY}" "{app}_{topic}" {{
+  name = "{app}-{topic}"
+  role = {ROLE}.{role}.id
+  policy = jsonencode({{
+    Version = "2012-10-17"
+    Statement = [{{
+      Effect   = "Allow"
+      Action   = ["sns:Publish"]
+      Resource = {TOPIC}.{topic}.arn
+    }}]
+  }})
+}}
+'''
+    q = _own_queue(topic, app)
+    actions = ", ".join(f'"{a}"' for a in RECEIVE_ACTIONS)
+    return f'''\
+# {app}'s own queue: it gets a copy of every message published to {topic}.
+resource "{QUEUE}" "{q}" {{
+  name = "{topic}-{app}"
+}}
+
+resource "{TOPIC_SUBSCRIPTION}" "{q}" {{
+  topic_arn            = {TOPIC}.{topic}.arn
+  protocol             = "sqs"
+  endpoint             = {QUEUE}.{q}.arn
+  raw_message_delivery = true
+}}
+
+resource "{QUEUE_POLICY}" "{q}" {{
+  queue_url = {QUEUE}.{q}.id
+  policy = jsonencode({{
+    Version = "2012-10-17"
+    Statement = [{{
+      Effect    = "Allow"
+      Principal = {{ Service = "sns.amazonaws.com" }}
+      Action    = "sqs:SendMessage"
+      Resource  = {QUEUE}.{q}.arn
+      Condition = {{ ArnEquals = {{ "aws:SourceArn" = {TOPIC}.{topic}.arn }} }}
+    }}]
+  }})
+}}
+
+resource "{ROLE_POLICY}" "{app}_{topic}" {{
+  name = "{app}-{topic}"
+  role = {ROLE}.{role}.id
+  policy = jsonencode({{
+    Version = "2012-10-17"
+    Statement = [{{
+      Effect   = "Allow"
+      Action   = [{actions}]
+      Resource = {QUEUE}.{q}.arn
+    }}]
+  }})
+}}
+'''
+
+
+def patch_link_topic(doc, app: str, topic: str, mode: str):
+    ref = f"{TOPIC}.{topic}.arn" if mode == "publish" else f"{QUEUE}.{_own_queue(topic, app)}.url"
+    return doc.set_object_key(("locals",), env_local(app), topic_env(topic, mode), ref)
+
+
+def patch_unlink_topic(doc, resources: list[Resource], app: str, topic: str):
+    queues = [q for q, t in _subscriber_queues(resources).items() if t == topic]
+    refs = [f"{TOPIC}.{topic}."] + [f"{QUEUE}.{q}." for q in queues]
+    return doc.remove_object_keys(("locals",), env_local(app), lambda k, v: any(r in v for r in refs))
+
+
+def remove_topic(doc, name: str):
+    return doc.remove_block(("resource", TOPIC, name))
 
 
 # ---- workers: an ECS service with no public IP, tagged as a worker ------------------

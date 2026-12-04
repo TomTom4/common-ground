@@ -670,3 +670,84 @@ def test_job_refusals(empty, edit, code):
     with pytest.raises(EditError) as e:
         apply(empty, edit)
     assert e.value.code == code
+
+
+# ---- topic (fan-out) -----------------------------------------------------------------
+
+from common_ground.edits import AddTopic, LinkTopic, UnlinkTopic  # noqa: E402
+
+TOPIC_ENV = {"gcp": {"publish": "ORDERS_TOPIC", "subscribe": "ORDERS_SUBSCRIPTION"},
+             "aws": {"publish": "ORDERS_TOPIC_ARN", "subscribe": "ORDERS_QUEUE_URL"}}
+# each subscriber gets its own copy of every message: one subscription per subscriber
+SUBSCRIPTION = {"gcp": 'resource "google_pubsub_subscription"', "aws": 'resource "aws_sns_topic_subscription"'}
+
+
+def subscriptions(repo):
+    return infra_text(repo).count(SUBSCRIPTION[provider_of(repo)])
+
+
+def test_topic_scenario(empty):
+    provider = provider_of(empty)
+    env = TOPIC_ENV[provider]
+    apply(empty, AddService("api", framework="fastapi"))
+    apply(empty, AddService("audit", framework="fastapi"))
+    apply(empty, AddWorker("mailer", instances=1))
+    apply(empty, AddTopic("orders"))
+    node = extract(empty).get("topic:orders")
+    assert node.props == {}
+    assert node.source_refs[0].address == {"gcp": "google_pubsub_topic.orders", "aws": "aws_sns_topic.orders"}[provider]
+    assert subscriptions(empty) == 0
+    fmt_clean(empty)
+
+    apply(empty, LinkTopic("api", "orders", mode="publish"))
+    apply(empty, LinkTopic("mailer", "orders", mode="subscribe"))
+    apply(empty, LinkTopic("audit", "orders", mode="subscribe"))
+    rels = relations(empty)
+    assert rels[("link", "service:api", "topic:orders")] == {"mode": "publish", "env": [env["publish"]]}
+    assert rels[("link", "worker:mailer", "topic:orders")] == {"mode": "subscribe", "env": [env["subscribe"]]}
+    assert rels[("link", "service:audit", "topic:orders")] == {"mode": "subscribe", "env": [env["subscribe"]]}
+    assert subscriptions(empty) == 2
+    assert not [i for i in ids(empty) if i.startswith("queue:")]  # a subscriber's own queue is not a Queue
+    fmt_clean(empty)
+
+    apply(empty, LinkTopic("api", "orders", mode="subscribe"))  # linking again changes the mode
+    assert relations(empty)[("link", "service:api", "topic:orders")]["mode"] == "subscribe"
+    assert subscriptions(empty) == 3
+
+    with pytest.raises(EditError) as e:
+        apply(empty, Remove("topic:orders"))
+    assert e.value.code == "IN_USE"
+
+    apply(empty, UnlinkTopic("mailer", "orders"))  # its subscription goes with the link
+    assert subscriptions(empty) == 2
+    apply(empty, Remove("service:audit"))  # and with the app
+    assert subscriptions(empty) == 1
+    apply(empty, UnlinkTopic("api", "orders"))
+    assert relations(empty) == {}
+    apply(empty, Remove("topic:orders"))
+    for app in ("service:api", "worker:mailer"):
+        apply(empty, Remove(app))
+    assert sorted(p.name for p in (empty / "infra").iterdir()) == ["providers.tf"]
+
+
+@pytest.mark.parametrize("edit, code", [
+    (AddTopic("Bad Name"), "INVALID_NAME"),
+    (AddTopic("q"), "ALREADY_EXISTS"),  # topics and queues share a name space
+    (AddQueue("t"), "ALREADY_EXISTS"),
+    (LinkTopic("api", "t", mode="send"), "INVALID_VALUE"),
+    (LinkTopic("api", "ghost"), "UNKNOWN_NODE"),
+    (UnlinkTopic("api", "t"), "NOT_LINKED"),
+])
+def test_topic_refusals(empty, edit, code):
+    apply(empty, AddService("api", framework="fastapi"))
+    apply(empty, AddQueue("q"))
+    apply(empty, AddTopic("t"))
+    with pytest.raises(EditError) as e:
+        apply(empty, edit)
+    assert e.value.code == code
+
+
+def test_a_queue_is_still_a_queue_next_to_a_topic(empty):
+    apply(empty, AddQueue("jobs"))
+    apply(empty, AddTopic("orders"))
+    assert {i for i in ids(empty) if i.startswith(("queue:", "topic:"))} == {"queue:jobs", "topic:orders"}

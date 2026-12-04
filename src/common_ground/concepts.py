@@ -23,6 +23,7 @@ class Kind(StrEnum):
     WORKER = "worker"  # long-running app with no URL: consumes a queue
     QUEUE = "queue"  # messages, each handled by one consumer (Pub/Sub, SQS)
     JOB = "job"  # app that runs to completion, on demand or on a schedule (cron)
+    TOPIC = "topic"  # messages, each copied to every subscriber (fan-out: Pub/Sub, SNS)
 
 
 _LEVEL: dict[Kind, int] = {
@@ -35,6 +36,7 @@ _LEVEL: dict[Kind, int] = {
     Kind.QUEUE: 1,
     Kind.WORKER: 1,
     Kind.JOB: 1,
+    Kind.TOPIC: 1,
 }
 
 

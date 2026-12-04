@@ -178,6 +178,7 @@ def to_graph(resources: list[Resource], locals_: dict, repo: Path, config: Confi
     _add_caches(graph, resources, envs)
     _add_buckets(graph, resources, envs)
     _add_queues(graph, resources, envs)
+    _add_topics(graph, resources, envs)
     configs = _add_sites(graph, resources, locals_, repo, config)
     secrets = {r.label: SourceRef(r.path, r.address) for r in resources if r.type == SECRET}
     add_app_relations(graph, envs, configs, SERVICE, secrets)
@@ -613,7 +614,7 @@ def _subscriptions(resources: list[Resource]) -> dict[str, str]:
 
 
 def _add_queues(graph: ConceptGraph, resources: list[Resource], envs: dict[str, list[EnvVar]]) -> None:
-    topics = {r.label: r for r in resources if r.type == TOPIC}
+    topics = {r.label: r for r in resources if r.type == TOPIC and not _is_fanout(r)}
     for label, r in topics.items():
         graph.add(Node.create(Kind.QUEUE, label, {}, [SourceRef(r.path, r.address)]))
     subs = {s: t for s, t in _subscriptions(resources).items() if t in topics}
@@ -690,6 +691,107 @@ def remove_queue(doc, name: str):
         if doc.has_block(("resource", rtype, name)):
             doc = doc.remove_block(("resource", rtype, name))
     return doc
+
+
+# ---- topics (fan-out): a labelled Pub/Sub topic, one subscription per subscriber ------
+
+TOPIC_LABEL = '"common-ground" = "topic"'
+
+
+def _is_fanout(r: Resource) -> bool:
+    labels = json.dumps(r.body.get("labels", {}))
+    return "common-ground" in labels and "topic" in labels
+
+
+def topic_file(name: str) -> str:
+    return f"{name}_topic.tf"
+
+
+def topic_env(topic: str, mode: str) -> str:
+    return f"{env_prefix(topic)}_{'TOPIC' if mode == 'publish' else 'SUBSCRIPTION'}"
+
+
+def _add_topics(graph: ConceptGraph, resources: list[Resource], envs: dict[str, list[EnvVar]]) -> None:
+    topics = {r.label: r for r in resources if r.type == TOPIC and _is_fanout(r)}
+    for label, r in topics.items():
+        graph.add(Node.create(Kind.TOPIC, label, {}, [SourceRef(r.path, r.address)]))
+    subs = {s: t for s, t in _subscriptions(resources).items() if t in topics}
+    links: dict[str, dict[str, tuple[str, list[str]]]] = {}
+    for app, vars_ in envs.items():
+        found: dict[str, tuple[str, list[str]]] = {}
+        for topic, names in env_refs(vars_, TOPIC, set(topics)).items():
+            found[topic] = ("publish", names)
+        for sub, names in env_refs(vars_, SUBSCRIPTION, set(subs)).items():
+            sent = found.get(subs[sub], ("", []))[1]
+            found[subs[sub]] = ("subscribe", sorted(set(sent) | set(names)))
+        links[app] = found
+    add_queue_links(graph, links, "topic")
+
+
+def render_topic(name: str, region: str) -> str:
+    return f'''\
+# Topic (Pub/Sub): every subscriber gets its own copy of each message.
+resource "{TOPIC}" "{name}" {{
+  name   = "{name}"
+  labels = {{ {TOPIC_LABEL} }}
+}}
+'''
+
+
+def _own_subscription(topic: str, app: str) -> str:
+    return f"{topic}_{app}"
+
+
+def topic_grants(resources: list[Resource], app: str, topic: str) -> list[Resource]:
+    """The app's grants on the topic, and the subscription it reads from (it goes with the link)."""
+    subs = {s for s, t in _subscriptions(resources).items() if t == topic}
+    grants = [r for r in resources if _is_member(str(r.body.get("member", "")), app)
+              and ((r.type == TOPIC_IAM and f"{TOPIC}.{topic}." in str(r.body.get("topic", "")))
+                   or (r.type == SUBSCRIPTION_IAM
+                       and any(f"{SUBSCRIPTION}.{s}." in str(r.body.get("subscription", "")) for s in subs)))]
+    mine = {s for s in subs if any(f"{SUBSCRIPTION}.{s}." in str(g.body.get("subscription", "")) for g in grants)}
+    return grants + [r for r in resources if r.type == SUBSCRIPTION and r.label in mine]
+
+
+def render_topic_link(resources: list[Resource], app: str, topic: str, mode: str) -> str | None:
+    member = _member(resources, app)
+    if mode == "publish":
+        return f'''\
+resource "{TOPIC_IAM}" "{app}_{topic}" {{
+  topic  = {TOPIC}.{topic}.id
+  role   = "roles/pubsub.publisher"
+  member = {member}
+}}
+'''
+    sub = _own_subscription(topic, app)
+    return f'''\
+# {app}'s own subscription: it gets a copy of every message published to {topic}.
+resource "{SUBSCRIPTION}" "{sub}" {{
+  name  = "{topic}-{app}"
+  topic = {TOPIC}.{topic}.id
+}}
+
+resource "{SUBSCRIPTION_IAM}" "{app}_{topic}" {{
+  subscription = {SUBSCRIPTION}.{sub}.id
+  role         = "roles/pubsub.subscriber"
+  member       = {member}
+}}
+'''
+
+
+def patch_link_topic(doc, app: str, topic: str, mode: str):
+    ref = f"{TOPIC}.{topic}.id" if mode == "publish" else f"{SUBSCRIPTION}.{_own_subscription(topic, app)}.id"
+    return doc.append_child_block(_containers(doc, app), render_env(topic_env(topic, mode), ref))
+
+
+def patch_unlink_topic(doc, resources: list[Resource], app: str, topic: str):
+    subs = [s for s, t in _subscriptions(resources).items() if t == topic]
+    refs = [f"{TOPIC}.{topic}."] + [f"{SUBSCRIPTION}.{s}." for s in subs]
+    return doc.remove_child_blocks(_containers(doc, app), "env", lambda t: any(r in t for r in refs))
+
+
+def remove_topic(doc, name: str):
+    return doc.remove_block(("resource", TOPIC, name))
 
 
 # ---- workers: Cloud Run worker pools (no URL) -----------------------------------------

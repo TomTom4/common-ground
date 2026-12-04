@@ -12,7 +12,7 @@ import pytest
 
 from common_ground.config import CONFIG_FILE
 from common_ground.edits import (AddBucket, AddCache, AddDatabase, AddQueue, AddService, AddStaticSite, AddWorker, AddJob, Call, Link,
-                                 LinkBucket, LinkCache, LinkQueue, UseThirdParty, apply)
+                                 LinkBucket, LinkCache, LinkQueue, UseThirdParty, AddTopic, LinkTopic, apply)
 
 pytestmark = pytest.mark.skipif(
     not (os.environ.get("CG_TF_VALIDATE") and shutil.which("terraform")),
@@ -60,6 +60,11 @@ def test_every_concept_validates(provider, tmp_path):
         UseThirdParty("report", "stripe"),
         Call("job:report", "service:api"),
         AddJob("cleanup"),
+        AddTopic("orders"),
+        LinkTopic("api", "orders", mode="publish"),
+        LinkTopic("mailer", "orders", mode="subscribe"),
+        LinkTopic("indexer", "orders", mode="subscribe"),
+        LinkTopic("report", "orders", mode="publish"),
     ]:
         apply(tmp_path, edit)
     init = terraform(tmp_path, "init", "-backend=false", "-input=false")

@@ -18,7 +18,7 @@ from common_ground import providers
 from common_ground.providers import atlas
 from common_ground import skeletons
 from common_ground.hcl_patch import HclDocument, PatchError
-from common_ground.providers.common import APP_KINDS, QUEUE_MODES, bucket_env, cron_error, secret_env, secret_label, url_env
+from common_ground.providers.common import APP_KINDS, QUEUE_MODES, TOPIC_MODES, bucket_env, cron_error, secret_env, secret_label, url_env
 from common_ground.terraform import has_provider, read_dir
 
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,48}$")
@@ -195,16 +195,38 @@ class UnlinkQueue:
     queue: str
 
 
+@dataclass(frozen=True)
+class AddTopic:
+    """Fan-out: every subscriber gets its own copy of each message."""
+
+    name: str
+
+
+@dataclass(frozen=True)
+class LinkTopic:
+    """The app publishes to the topic, or subscribes to it with its own subscription. Linking again changes the mode."""
+
+    service: str
+    topic: str
+    mode: str = "publish"
+
+
+@dataclass(frozen=True)
+class UnlinkTopic:
+    service: str
+    topic: str
+
+
 Edit = (AddDatabase | AddService | Link | Unlink | SetStack | Remove
         | AddStaticSite | Call | Uncall | UseThirdParty | DropThirdParty | AddCache | LinkCache | UnlinkCache
-        | AddBucket | LinkBucket | UnlinkBucket | AddQueue | LinkQueue | UnlinkQueue | AddWorker | AddJob)
+        | AddBucket | LinkBucket | UnlinkBucket | AddQueue | LinkQueue | UnlinkQueue | AddWorker | AddJob | AddTopic | LinkTopic | UnlinkTopic)
 
 # Changing these would mean rewriting app code or migrating data: not an infra edit.
 _IMMUTABLE = {Kind.SERVICE: {"framework"}, Kind.DATABASE: {"engine"},
-              Kind.STATIC_SITE: {"framework"}, Kind.THIRD_PARTY: set(), Kind.CACHE: {"engine"}, Kind.BUCKET: set(), Kind.QUEUE: set(), Kind.WORKER: set(), Kind.JOB: set()}
+              Kind.STATIC_SITE: {"framework"}, Kind.THIRD_PARTY: set(), Kind.CACHE: {"engine"}, Kind.BUCKET: set(), Kind.QUEUE: set(), Kind.WORKER: set(), Kind.JOB: set(), Kind.TOPIC: set()}
 _SETTABLE = {Kind.SERVICE: {"exposure", "min_instances", "max_instances", "image"}, Kind.DATABASE: {"size"},
              Kind.STATIC_SITE: set(), Kind.THIRD_PARTY: set(), Kind.CACHE: {"size"}, Kind.BUCKET: set(), Kind.QUEUE: set(), Kind.WORKER: {"instances", "image"},
-             Kind.JOB: {"schedule", "image"}}
+             Kind.JOB: {"schedule", "image"}, Kind.TOPIC: set()}
 
 
 @dataclass
@@ -250,10 +272,15 @@ def _check_image(image: str) -> None:
         raise EditError("INVALID_VALUE", f"image={image!r}: expected registry/path/name[:tag][@sha256:digest], lowercase path")
 
 
+_MESSAGE_KINDS = (Kind.QUEUE, Kind.TOPIC)
+
+
 def _check_new(graph: ConceptGraph, node_id: str) -> None:
     kind, name = node_id.split(":", 1)
     # apps (services, workers, jobs) share one name space: env vars and resources are named after the app
     ids = [f"{k}:{name}" for k in APP_KINDS] if kind in APP_KINDS else [node_id]
+    # queues and topics too: on GCP both are Pub/Sub topics named after them
+    ids = [f"{k}:{name}" for k in _MESSAGE_KINDS] if kind in _MESSAGE_KINDS else ids
     for i in ids:
         if graph.has(i):
             raise EditError("ALREADY_EXISTS", f"{i} already exists")
@@ -530,6 +557,8 @@ def _plan_remove(e: Remove, graph: ConceptGraph, repo: Path, config: Config) -> 
                 _drop_grants(docs, repo, config, node.name, target)
             elif kind == Kind.QUEUE:
                 _drop_grants(docs, repo, config, node.name, target, _prov(config).queue_grants)
+            elif kind == Kind.TOPIC:
+                _drop_grants(docs, repo, config, node.name, target, _prov(config).topic_grants)
         remove = prov.remove_job if node.kind is Kind.JOB else prov.remove_service
         docs.set(rel, remove(docs.get(rel), node.name))
         if (repo / config.paths.services / node.name).exists():
@@ -544,6 +573,8 @@ def _plan_remove(e: Remove, graph: ConceptGraph, repo: Path, config: Config) -> 
         docs.set(rel, prov.remove_bucket(docs.get(rel), node.name))
     elif node.kind is Kind.QUEUE:
         docs.set(rel, prov.remove_queue(docs.get(rel), node.name))
+    elif node.kind is Kind.TOPIC:
+        docs.set(rel, prov.remove_topic(docs.get(rel), node.name))
     elif node.kind is Kind.STATIC_SITE:
         docs.set(rel, prov.remove_site(docs.get(rel), node.name))
         if (repo / config.paths.sites / node.name).exists():
@@ -822,6 +853,66 @@ def _plan_unlink_queue(e: UnlinkQueue, graph: ConceptGraph, repo: Path, config: 
     return _Plan(docs.writes(), expected)
 
 
+# ---- topics (fan-out) ---------------------------------------------------------------
+
+def _plan_add_topic(e: AddTopic, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
+    _check_name(e.name)
+    _check_new(graph, f"{Kind.TOPIC}:{e.name}")
+    prov = _prov(config)
+    rel = f"{config.paths.infra}/{prov.topic_file(e.name)}"
+    _check_free(repo, rel)
+
+    writes: dict[str, str | None] = {}
+    _bootstrap(repo, config, writes)
+    writes[rel] = prov.render_topic(e.name, config.region)
+
+    expected = graph.copy()
+    expected.add(Node.create(Kind.TOPIC, e.name, {}, [SourceRef(rel, f"{prov.TOPIC}.{e.name}")]))
+    return _Plan(writes, expected)
+
+
+def _plan_link_topic(e: LinkTopic, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
+    _check_choice("mode", e.mode, TOPIC_MODES)
+    svc = _app(graph, e.service)
+    topic = _existing(graph, f"{Kind.TOPIC}:{e.topic}")
+    prov = _prov(config)
+    resources = read_dir(repo / config.paths.infra, repo)
+    blocks = prov.render_topic_link(resources, svc.name, topic.name, e.mode)
+    if blocks is None:
+        raise EditError("UNSUPPORTED_LAYOUT", f"{svc.id} has no task role to grant topic access to; add task_role_arn")
+    docs = _Docs(repo)
+    _drop_grants(docs, repo, config, svc.name, topic.name, prov.topic_grants)  # and its old subscription
+    rel = svc.source_refs[0].path
+    doc = docs.get(rel)
+    if _relation(graph, RelationKind.LINK, svc.id, topic.id):
+        doc = prov.patch_unlink_topic(doc, resources, svc.name, topic.name)  # the env var changes with the mode
+    doc = prov.patch_link_topic(doc, svc.name, topic.name, e.mode)
+    docs.set(rel, doc.append_block(blocks))
+
+    expected = graph.copy()
+    expected.unlink(svc.id, topic.id)
+    expected.link(Relation(RelationKind.LINK, svc.id, topic.id,
+                           {"mode": e.mode, "env": [prov.topic_env(topic.name, e.mode)]}))
+    return _Plan(docs.writes(), expected)
+
+
+def _plan_unlink_topic(e: UnlinkTopic, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
+    svc = _app(graph, e.service)
+    topic = _existing(graph, f"{Kind.TOPIC}:{e.topic}")
+    if not _relation(graph, RelationKind.LINK, svc.id, topic.id):
+        raise EditError("NOT_LINKED", f"{svc.id} does not use {topic.id}")
+    prov = _prov(config)
+    resources = read_dir(repo / config.paths.infra, repo)
+    docs = _Docs(repo)
+    _drop_grants(docs, repo, config, svc.name, topic.name, prov.topic_grants)
+    rel = svc.source_refs[0].path
+    docs.set(rel, prov.patch_unlink_topic(docs.get(rel), resources, svc.name, topic.name))
+
+    expected = graph.copy()
+    expected.unlink(svc.id, topic.id)
+    return _Plan(docs.writes(), expected)
+
+
 # ---- workers ------------------------------------------------------------------------
 
 def _plan_add_worker(e: AddWorker, graph: ConceptGraph, repo: Path, config: Config) -> _Plan:
@@ -896,6 +987,9 @@ _PLANNERS = {
     AddQueue: _plan_add_queue,
     LinkQueue: _plan_link_queue,
     UnlinkQueue: _plan_unlink_queue,
+    AddTopic: _plan_add_topic,
+    LinkTopic: _plan_link_topic,
+    UnlinkTopic: _plan_unlink_topic,
     AddWorker: _plan_add_worker,
     AddJob: _plan_add_job,
 }

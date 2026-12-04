@@ -209,8 +209,11 @@ def add_bucket_links(graph: ConceptGraph, envs_by_service: dict[str, list[EnvVar
 QUEUE_MODES = ("send", "receive")
 
 
-def add_queue_links(graph: ConceptGraph, links: dict[str, dict[str, tuple[str, list[str]]]]) -> None:
-    """links: service -> queue -> (mode, env names)."""
+def add_queue_links(graph: ConceptGraph, links: dict[str, dict[str, tuple[str, list[str]]]], kind: str = "queue") -> None:
+    """links: service -> queue (or topic) -> (mode, env names)."""
     for service, queues in links.items():
         for queue, (mode, names) in sorted(queues.items()):
-            graph.link(Relation(RelationKind.LINK, app_id(graph, service), f"queue:{queue}", {"mode": mode, "env": names}))
+            graph.link(Relation(RelationKind.LINK, app_id(graph, service), f"{kind}:{queue}", {"mode": mode, "env": names}))
+
+
+TOPIC_MODES = ("publish", "subscribe")
