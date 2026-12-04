@@ -306,7 +306,32 @@ resource "{SERVICE}" "{name}" {{
     }}
   }}
 }}
+''' + ("\n" + render_open_invoker(name) if exposure == "public" else "")
+
+
+RUN_INVOKER = "google_cloud_run_v2_service_iam_member"
+
+
+def render_open_invoker(name: str) -> str:
+    """Anyone may call the service: its ingress still decides where traffic may come from."""
+    return f'''\
+# Anyone may call {name}; its ingress decides from where.
+resource "{RUN_INVOKER}" "{name}_public" {{
+  name     = {SERVICE}.{name}.name
+  location = {SERVICE}.{name}.location
+  role     = "roles/run.invoker"
+  member   = "allUsers"
+}}
 '''
+
+
+def _open_invoker(doc, name: str, on: bool):
+    key = ("resource", RUN_INVOKER, f"{name}_public")
+    if on and not doc.has_block(key):
+        return doc.append_block(render_open_invoker(name))
+    if not on and doc.has_block(key):
+        return doc.remove_block(key)
+    return doc
 
 
 def render_env(name: str, value: str) -> str:
@@ -359,7 +384,9 @@ def patch_exposure(doc, name: str, exposure: str, behind_gateway: bool = False, 
         ingress = INGRESS[exposure]
     path = _app(doc, name)
     doc = doc.set_attribute(path, "ingress", f'"{ingress}"')
-    return _exposure_label(doc, path, internal and behind_api)
+    doc = _exposure_label(doc, path, internal and behind_api)
+    # the load balancer doesn't sign its requests: behind a gateway, anyone may call (ingress limits it to the LB)
+    return _open_invoker(doc, name, not internal or behind_gateway)
 
 
 def _exposure_label(doc, path, on: bool):
@@ -413,7 +440,7 @@ def patch_unlink(doc, service: str, database: str):
 
 
 def remove_service(doc, name: str):
-    return doc.remove_block(_app(doc, name))
+    return _open_invoker(doc.remove_block(_app(doc, name)), name, False)
 
 
 def remove_database(doc, name: str, engine: str = "postgres"):

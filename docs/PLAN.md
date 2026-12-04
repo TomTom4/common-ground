@@ -115,6 +115,7 @@ Each one is read from and written to Terraform on GCP and AWS, linked to apps by
 - e2e drags used to be flaky: they read handle positions while the canvas was still re-laying out; they now wait for it to settle (5/5 green).
 - RabbitMQ: managed on AWS (Amazon MQ) only; on GCP it is a self-hosted service or a third party (CloudAMQP).
 - Kafka later: heavier, and Pub/Sub covers most apps.
+- Who may call a Cloud Run service (GCP): anyone (`allUsers` invoker, `<name>_public`) when it is public or behind a gateway, since the load balancer doesn't sign its requests; ingress still limits where traffic comes from. Internal services, and those behind an API gateway only, keep IAM: only granted accounts call them.
 - Gateway and exposure: a service behind a gateway can stay internal (ingress "internal + load balancer"); public still means users reach it directly.
 - New concepts are GCP only for now (decided with the user): each provider module declares `KINDS`, edits refuse the others with `UNSUPPORTED_PROVIDER`, the UI offers only what `/api/config` lists.
 
