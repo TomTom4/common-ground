@@ -5,6 +5,7 @@ import App from "./App";
 
 const HELLO = "us-docker.pkg.dev/cloudrun/container/hello";
 const CONFIG = { repo: "demo", provider: "gcp", region: "europe-west1", placeholder_image: HELLO };
+let config: Record<string, unknown> = CONFIG;
 const EMPTY = { level: 1, nodes: [], relations: [] };
 const FULL = {
   level: 1,
@@ -30,6 +31,7 @@ let edits: unknown[];
 
 beforeEach(() => {
   graph = EMPTY;
+  config = CONFIG;
   editReply = { status: 200, body: OK };
   edits = [];
   vi.stubGlobal(
@@ -39,7 +41,7 @@ beforeEach(() => {
         edits.push(JSON.parse(String(init?.body)));
         return new Response(JSON.stringify(editReply.body), { status: editReply.status });
       }
-      const body = url === "/api/config" ? CONFIG : graph;
+      const body = url === "/api/config" ? config : graph;
       return new Response(JSON.stringify(body), { status: 200 });
     }),
   );
@@ -600,6 +602,102 @@ test("a service lists its topics: switch to subscribe, unlink, link another", as
     { op: "link_topic", service: "shop", topic: "orders", mode: "subscribe" },
     { op: "unlink_topic", service: "shop", topic: "orders" },
     { op: "link_topic", service: "shop", topic: "signups", mode: "subscribe" },
+  ]);
+});
+
+// --- edge: gateway and domain ---------------------------------------------------
+
+const EDGE = {
+  level: 1,
+  nodes: [
+    { id: "gateway:front", kind: "gateway", name: "front", props: { cdn: true }, source_refs: [{ path: "infra/front_gateway.tf", address: "google_compute_global_address.front" }] },
+    { id: "domain:shop", kind: "domain", name: "shop", props: { dns_name: "example.com" }, source_refs: [{ path: "infra/shop_domain.tf", address: "google_dns_managed_zone.shop" }] },
+    { id: "static_site:web", kind: "static_site", name: "web", props: { framework: "react" }, source_refs: [] },
+    { id: "service:api", kind: "service", name: "api", props: { framework: "fastapi", exposure: "internal", min_instances: 0, max_instances: 3, image: "x/a:1" }, source_refs: [] },
+  ],
+  relations: [
+    { kind: "route", source: "gateway:front", target: "static_site:web", props: { path: "/" } },
+    { kind: "record", source: "domain:shop", target: "gateway:front", props: { host: "www.example.com" } },
+  ],
+};
+
+test("add a gateway, with the CDN on", async () => {
+  render(<App />);
+  const { u, dialog } = await openAddDialog();
+  await u.click(within(dialog).getByRole("radio", { name: "Gateway" }));
+  await u.type(within(dialog).getByLabelText("Name"), "front");
+  await u.selectOptions(within(dialog).getByLabelText("CDN"), "on");
+  await u.click(within(dialog).getByRole("button", { name: "Create" }));
+  expect(edits).toEqual([{ op: "add_gateway", name: "front", cdn: true }]);
+});
+
+test("add a domain: a name and its DNS name", async () => {
+  render(<App />);
+  const { u, dialog } = await openAddDialog();
+  await u.click(within(dialog).getByRole("radio", { name: "Domain" }));
+  await u.type(within(dialog).getByLabelText("Name"), "shop");
+  await u.type(within(dialog).getByLabelText("DNS name"), "example.com");
+  await u.click(within(dialog).getByRole("button", { name: "Create" }));
+  expect(edits).toEqual([{ op: "add_domain", name: "shop", dns_name: "example.com" }]);
+});
+
+test("a cloud offers only the concepts it supports", async () => {
+  config = { ...CONFIG, provider: "aws", kinds: ["service", "database", "static_site", "cache", "bucket", "queue", "topic", "worker", "job"] };
+  render(<App />);
+  const { dialog } = await openAddDialog();
+  expect(within(dialog).getByRole("radio", { name: "Service" })).toBeInTheDocument();
+  expect(within(dialog).queryByRole("radio", { name: "Gateway" })).toBeNull();
+  expect(within(dialog).queryByRole("radio", { name: "Domain" })).toBeNull();
+});
+
+test("gateway and domain cards say what they are and the product behind them", async () => {
+  graph = EDGE;
+  render(<App />);
+  const card = async (name: string) => (await screen.findByText(name)).closest("[role=button]") as HTMLElement;
+  expect(within(await card("front")).getByText("Gateway · CDN on")).toBeInTheDocument();
+  expect(within(await card("front")).getByText("HTTPS load balancer")).toBeInTheDocument();
+  expect(within(await card("shop")).getByText("Domain · example.com")).toBeInTheDocument();
+  expect(within(await card("shop")).getByText("Cloud DNS")).toBeInTheDocument();
+});
+
+test("a gateway panel: switch the CDN off, unroute, route a path to an app", async () => {
+  graph = EDGE;
+  render(<App />);
+  const u = user();
+  await u.click(await screen.findByText("front"));
+  const panel = screen.getByRole("complementary", { name: "Edit front" });
+  await u.selectOptions(within(panel).getByLabelText("CDN"), "off");
+  await u.click(within(panel).getByRole("button", { name: "Save" }));
+  const routes = within(panel).getByRole("list", { name: "Routes" });
+  expect(within(routes).getByText("/")).toBeInTheDocument();
+  await u.click(within(routes).getByRole("button", { name: "Unroute web" }));
+  await u.selectOptions(within(panel).getByLabelText("Route to"), "service:api");
+  await u.clear(within(panel).getByLabelText("Path"));
+  await u.type(within(panel).getByLabelText("Path"), "/api");
+  await u.click(within(panel).getByRole("button", { name: "Route" }));
+  expect(within(within(panel).getByRole("list", { name: "Pointed at by" })).getByText("www.example.com")).toBeInTheDocument();
+  expect(edits).toEqual([
+    { op: "set_stack", node_id: "gateway:front", props: { cdn: false } },
+    { op: "unroute", gateway: "front", target: "static_site:web" },
+    { op: "route", gateway: "front", target: "service:api", path: "/api" },
+  ]);
+});
+
+test("a domain panel: its names, unpoint one, point another at a gateway", async () => {
+  graph = EDGE;
+  render(<App />);
+  const u = user();
+  await u.click(await screen.findByText("shop"));
+  const panel = screen.getByRole("complementary", { name: "Edit shop" });
+  expect(within(panel).getByText("example.com")).toBeInTheDocument();
+  const names = within(panel).getByRole("list", { name: "Names" });
+  await u.click(within(names).getByRole("button", { name: "Unpoint www.example.com" }));
+  await u.type(within(panel).getByLabelText("Subdomain"), "api");
+  await u.selectOptions(within(panel).getByLabelText("Point at"), "front");
+  await u.click(within(panel).getByRole("button", { name: "Point" }));
+  expect(edits).toEqual([
+    { op: "unpoint_domain", domain: "shop", gateway: "front" },
+    { op: "point_domain", domain: "shop", gateway: "front", subdomain: "api" },
   ]);
 });
 

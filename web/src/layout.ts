@@ -1,12 +1,12 @@
 /**
- * The canvas layout, five panels:
+ * The canvas layout, six panels:
  *
- *                 Files & messages (buckets, queues, topics)
- *   Users reach  ->  Apps (in call order)  ->  Data (databases, caches)
- *                 Third parties
+ *                                    Files & messages (buckets, queues, topics)
+ *   Domains & gateways  ->  Users reach  ->  Apps (in call order)  ->  Data (databases, caches)
+ *                                    Third parties
  *
- * Each direction means one thing: right = data the app stores, up = files and
- * messages passed between apps, down = the outside world.
+ * Each direction means one thing: right = the way a request goes, then the data the app
+ * stores, up = files and messages passed between apps, down = the outside world.
  *
  * Cards sit on a grid: columns of at most 4 cards, rows aligned across columns.
  * Links never cross a card: they run in lanes, the gaps between columns and the
@@ -23,16 +23,17 @@ import type { ConceptNode, ConceptRelation, Graph } from "@/api";
 export const CARD = { width: 200, height: 80 }; // name, stack, product
 export const MAX_PER_COLUMN = 4;
 
-export type Zone = "files" | "users" | "apps" | "data" | "outside";
+export type Zone = "files" | "edge" | "users" | "apps" | "data" | "outside";
 export const ZONE_LABELS: Record<Zone, string> = {
   files: "Files & messages",
+  edge: "Domains & gateways",
   users: "Users reach",
   apps: "Apps",
   data: "Data",
   outside: "Third parties",
 };
-const PANELS: Zone[] = ["files", "users", "apps", "data", "outside"];
-const MIDDLE: Zone[] = ["users", "apps", "data"];
+const PANELS: Zone[] = ["files", "edge", "users", "apps", "data", "outside"];
+const MIDDLE: Zone[] = ["edge", "users", "apps", "data"];
 
 const PAD = { x: 24, top: 44, bottom: 24 }; // panel around its cards
 const TRACK = 12; // between two parallel links
@@ -57,6 +58,9 @@ export type LaidOut = { nodes: Node<ConceptData | ZoneData>[]; edges: Edge<Route
 /** Users reach = what users hit: static sites and public services. Exposure alone decides. */
 export function zoneOf(c: ConceptNode): Zone {
   switch (c.kind) {
+    case "domain":
+    case "gateway":
+      return "edge";
     case "static_site":
       return "users";
     case "service":
@@ -82,6 +86,8 @@ export function edgeLabel(r: ConceptRelation): string {
   const env = ((r.props.env as string[]) ?? []).join(", ");
   if (r.kind === "link" && r.props.access) return `${env || `${prefix(r.target)}_DB_*`} · ${r.props.access}`;
   if (r.kind === "link" && r.props.mode) return `${env} · ${r.props.mode}`;
+  if (r.kind === "route") return String(r.props.path);
+  if (r.kind === "record") return String(r.props.host);
   return r.kind === "use" && r.props.secret ? `🔒 ${env}` : env;
 }
 
@@ -182,6 +188,8 @@ function columns(nodes: ConceptNode[], relations: ConceptRelation[], zone: (id: 
   const ids = (z: Zone, kind?: (n: ConceptNode) => boolean) =>
     nodes.filter((n) => zoneOf(n) === z && (!kind || kind(n))).map((n) => n.id).sort();
   const logical: Column[] = [
+    { zone: "edge" as Zone, ids: ids("edge", (n) => n.kind === "domain") }, // a domain points at a gateway
+    { zone: "edge" as Zone, ids: ids("edge", (n) => n.kind === "gateway") },
     { zone: "users" as Zone, ids: ids("users", (n) => n.kind === "static_site") },
     ...byDepth("users", ids("users", (n) => n.kind !== "static_site"), relations),
     ...byDepth("apps", ids("apps"), relations),

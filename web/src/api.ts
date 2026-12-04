@@ -1,13 +1,14 @@
 export type ConceptNode = {
   id: string;
-  kind: "service" | "database" | "static_site" | "third_party" | "cache" | "bucket" | "queue" | "worker" | "job" | "topic";
+  kind: "service" | "database" | "static_site" | "third_party" | "cache" | "bucket" | "queue" | "worker" | "job" | "topic" | "gateway" | "domain";
   name: string;
   props: Record<string, unknown>;
   source_refs: { path: string; address: string }[];
 };
-export type ConceptRelation = { kind: "link" | "call" | "use"; source: string; target: string; props: Record<string, unknown> };
+export type ConceptRelation = { kind: "link" | "call" | "use" | "route" | "record"; source: string; target: string; props: Record<string, unknown> };
 export type Graph = { level: number; nodes: ConceptNode[]; relations: ConceptRelation[] };
-export type ProjectConfig = { repo: string; provider: string; region: string; placeholder_image: string };
+// kinds: the concepts this cloud supports (older servers leave it out: then everything is offered)
+export type ProjectConfig = { repo: string; provider: string; region: string; placeholder_image: string; kinds?: string[] };
 export type ApiError = { error: string; message: string };
 
 export class ApiFailure extends Error {
@@ -53,7 +54,13 @@ export type Edit =
   | { op: "unlink_queue"; service: string; queue: string }
   | { op: "add_topic"; name: string }
   | { op: "link_topic"; service: string; topic: string; mode: string }
-  | { op: "unlink_topic"; service: string; topic: string };
+  | { op: "unlink_topic"; service: string; topic: string }
+  | { op: "add_gateway"; name: string; cdn: boolean }
+  | { op: "route"; gateway: string; target: string; path: string }
+  | { op: "unroute"; gateway: string; target: string }
+  | { op: "add_domain"; name: string; dns_name: string }
+  | { op: "point_domain"; domain: string; gateway: string; subdomain: string }
+  | { op: "unpoint_domain"; domain: string; gateway: string };
 export type EditResult = { created: string[]; changed: string[]; deleted: string[]; notes: string[] };
 
 export async function postEdit(edit: Edit): Promise<EditResult> {

@@ -78,6 +78,8 @@ export default function App() {
     if (s === "service" && t === "queue") return "queue";
     if (s === "service" && t === "topic") return "topic";
     if ((s === "service" || s === "static_site") && t === "service" && c.source !== c.target) return "call";
+    if (k === "gateway" && (t === "service" || t === "static_site")) return "route";
+    if (k === "domain" && t === "gateway") return "record";
     return null;
   };
   const canLink = (c: Connection | { source: string | null; target: string | null }) => connectionKind(c) !== null;
@@ -91,6 +93,17 @@ export default function App() {
     if (kind === "queue") canvasEdit.run({ op: "link_queue", service: nodeOf(c.source)!.name, queue: nodeOf(c.target)!.name, mode });
     if (kind === "topic")
       canvasEdit.run({ op: "link_topic", service: nodeOf(c.source)!.name, topic: nodeOf(c.target)!.name, mode: mode === "receive" ? "subscribe" : "publish" });
+    if (kind === "route") {
+      // the first route takes every path; the next ones get a path named after their target
+      const routed = graph!.relations.some((r) => r.kind === "route" && r.source === c.source);
+      const target = nodeOf(c.target)!;
+      canvasEdit.run({ op: "route", gateway: nodeOf(c.source)!.name, target: target.id, path: routed ? `/${target.name}` : "/" });
+    }
+    if (kind === "record") {
+      // the domain itself first, then a name after the gateway
+      const pointed = graph!.relations.some((r) => r.kind === "record" && r.source === c.source);
+      canvasEdit.run({ op: "point_domain", domain: nodeOf(c.source)!.name, gateway: nodeOf(c.target)!.name, subdomain: pointed ? nodeOf(c.target)!.name : "" });
+    }
     if (kind === "bucket") canvasEdit.run({ op: "link_bucket", service: nodeOf(c.source)!.name, bucket: nodeOf(c.target)!.name, access: "rw" });
   };
   const closeAdd = useCallback(() => setAdding(false), []);
@@ -185,7 +198,7 @@ export default function App() {
         )}
       </main>
 
-      {adding && <AddDialog onClose={closeAdd} onDone={loadGraph} />}
+      {adding && <AddDialog onClose={closeAdd} onDone={loadGraph} kinds={config?.kinds} />}
 
       <footer className="flex h-8 items-center gap-4 border-t border-border bg-card px-4 text-xs text-muted-foreground">
         <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-service" />service</span>
@@ -194,6 +207,12 @@ export default function App() {
         <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-bucket" />bucket</span>
         <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-queue" />queue</span>
         <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-topic" />topic</span>
+        {(!config?.kinds || config.kinds.includes("gateway")) && (
+          <>
+            <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-gateway" />gateway</span>
+            <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-domain" />domain</span>
+          </>
+        )}
         <span className="flex items-center gap-1.5"><span className="size-2 rounded-full border border-dashed border-service" />worker</span>
         <span className="flex items-center gap-1.5"><span className="size-2 rounded-full border border-dotted border-service" />job</span>
         <span className="flex items-center gap-1.5"><span className="size-2 rounded-full bg-site" />static site</span>

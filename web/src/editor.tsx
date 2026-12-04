@@ -185,7 +185,7 @@ function ReadOnly({ label: text, value }: { label: string; value: string }) {
 
 // --- add dialog -------------------------------------------------------------
 
-type Kind = "service" | "worker" | "job" | "database" | "static_site" | "cache" | "bucket" | "queue" | "topic";
+type Kind = "service" | "worker" | "job" | "database" | "static_site" | "cache" | "bucket" | "queue" | "topic" | "gateway" | "domain";
 const KINDS: { kind: Kind; label: string }[] = [
   { kind: "service", label: "Service" },
   { kind: "worker", label: "Worker" },
@@ -196,10 +196,13 @@ const KINDS: { kind: Kind; label: string }[] = [
   { kind: "queue", label: "Queue" },
   { kind: "topic", label: "Topic" },
   { kind: "static_site", label: "Static site" },
+  { kind: "gateway", label: "Gateway" },
+  { kind: "domain", label: "Domain" },
 ];
 export const SITE_FRAMEWORKS = ["vanilla", "react", "vue"];
 
-export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+export function AddDialog({ onClose, onDone, kinds }: { onClose: () => void; onDone: () => void; kinds?: string[] }) {
+  const offered = KINDS.filter(({ kind: k }) => !kinds || kinds.includes(k)); // only what this cloud supports
   const titleId = useId();
   const { run, error, busy } = useEdit(onDone);
   const [kind, setKind] = useState<Kind>("service");
@@ -214,6 +217,8 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
   const [schedule, setSchedule] = useState("");
   const [engine, setEngine] = useState(ENGINES[0]);
   const [size, setSize] = useState(SIZES[0]);
+  const [cdn, setCdn] = useState(false);
+  const [dnsName, setDnsName] = useState("");
 
   useEffect(() => {
     const esc = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -240,6 +245,10 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
               ? { op: "add_queue", name }
               : kind === "topic"
               ? { op: "add_topic", name }
+              : kind === "gateway"
+              ? { op: "add_gateway", name, cdn }
+              : kind === "domain"
+              ? { op: "add_domain", name, dns_name: dnsName }
               : { op: "add_static_site", name, framework: siteFramework };
     if (await run(edit)) onClose();
   };
@@ -260,7 +269,7 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
 
         <fieldset className="grid grid-cols-4 gap-1 rounded-md bg-muted p-1">
           <legend className="sr-only">Kind</legend>
-          {KINDS.map(({ kind: k, label: text }) => (
+          {offered.map(({ kind: k, label: text }) => (
             <label
               key={k}
               className={cn(
@@ -282,7 +291,7 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
               autoFocus
               className={control}
               value={name}
-              placeholder={`ex: ${{ service: "orders", database: "main", static_site: "web", worker: "mailer", job: "report", cache: "sessions", bucket: "uploads", queue: "jobs", topic: "orders" }[kind]}`}
+              placeholder={`ex: ${{ service: "orders", database: "main", static_site: "web", worker: "mailer", job: "report", cache: "sessions", bucket: "uploads", queue: "jobs", topic: "orders", gateway: "front", domain: "shop" }[kind]}`}
               onChange={(e) => setName(e.target.value)}
             />
           )}
@@ -323,6 +332,20 @@ export function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
           </>
         )}
         {kind === "queue" && <p className="text-xs text-muted-foreground">Each message goes to one receiver.</p>}
+        {kind === "gateway" && (
+          <>
+            <Select label="CDN" value={cdn ? "on" : "off"} options={ON_OFF} onChange={(v) => setCdn(v === "on")} />
+            <p className="-mt-2 text-xs text-muted-foreground">
+              One public address in front of your apps and sites. The CDN caches what they serve, close to users.
+            </p>
+          </>
+        )}
+        {kind === "domain" && (
+          <>
+            <TextField label="DNS name" value={dnsName} placeholder="example.com" onChange={setDnsName} />
+            <p className="-mt-2 text-xs text-muted-foreground">Its DNS zone. Point its names at a gateway to serve them over HTTPS.</p>
+          </>
+        )}
         {kind === "topic" && (
           <p className="text-xs text-muted-foreground">Every subscriber gets its own copy of each message.</p>
         )}
@@ -368,6 +391,8 @@ const SETTABLE: Record<ConceptNode["kind"], string[]> = {
   bucket: [],
   queue: [],
   topic: [],
+  gateway: ["cdn"],
+  domain: [],
   worker: ["instances", "image"],
   job: ["schedule", "image"],
 };
@@ -382,6 +407,8 @@ const KIND_NAME: Record<ConceptNode["kind"], string> = {
   bucket: "bucket",
   queue: "queue",
   topic: "topic",
+  gateway: "gateway",
+  domain: "domain",
   worker: "worker",
   job: "job",
 };
@@ -465,6 +492,10 @@ export function ConceptPanel({ concept, graph, placeholderImage, onClose, onDone
               <Select label="Size" value={String(draft.size)} options={SIZES} onChange={set("size")} />
             </>
           )}
+          {kind === "gateway" && (
+            <Select label="CDN" value={draft.cdn ? "on" : "off"} options={ON_OFF} onChange={(v) => set("cdn")(v === "on")} />
+          )}
+          {kind === "domain" && <ReadOnly label="DNS name" value={String(concept.props.dns_name)} />}
           {SETTABLE[concept.kind].length > 0 && (
             <Button
               className="self-start"
@@ -482,6 +513,9 @@ export function ConceptPanel({ concept, graph, placeholderImage, onClose, onDone
       {isApp && <Links service={concept} graph={graph} run={run} busy={busy} target="bucket" />}
       {isApp && <Links service={concept} graph={graph} run={run} busy={busy} target="queue" />}
       {isApp && <Links service={concept} graph={graph} run={run} busy={busy} target="topic" />}
+      {kind === "gateway" && <Routes gateway={concept} graph={graph} run={run} busy={busy} />}
+      {kind === "gateway" && <PointedBy gateway={concept} graph={graph} />}
+      {kind === "domain" && <Names domain={concept} graph={graph} run={run} busy={busy} />}
       {isApp && <Caches service={concept} graph={graph} run={run} busy={busy} />}
       {isApp && <ThirdParties service={concept} graph={graph} run={run} busy={busy} />}
       {(kind === "third_party" || kind === "cache" || kind === "bucket" || kind === "queue" || kind === "topic") && <UsedBy concept={concept} graph={graph} />}
@@ -502,6 +536,125 @@ export function ConceptPanel({ concept, graph, placeholderImage, onClose, onDone
         </Button>
       </section>
     </aside>
+  );
+}
+
+const ON_OFF = ["off", "on"];
+
+/** What a gateway sends where: "/" takes every path not routed elsewhere. */
+function Routes({ gateway, graph, run, busy }: { gateway: ConceptNode; graph: Graph; run: Run; busy: boolean }) {
+  const routes = graph.relations
+    .filter((r) => r.kind === "route" && r.source === gateway.id)
+    .sort((a, b) => String(a.props.path).localeCompare(String(b.props.path)));
+  const name = (id: string) => graph.nodes.find((n) => n.id === id)?.name ?? id;
+  const free = graph.nodes.filter((n) => (n.kind === "service" || n.kind === "static_site") && !routes.some((r) => r.target === n.id));
+  const [target, setTarget] = useState("");
+  const [path, setPath] = useState(routes.length ? "" : "/");
+  return (
+    <section className="flex flex-col gap-3">
+      <Heading>Routes</Heading>
+      <ul aria-label="Routes" className="flex flex-col gap-2">
+        {routes.length === 0 && <li className="text-sm text-muted-foreground">Nothing yet: route "/" first</li>}
+        {routes.map((r) => (
+          <li key={r.target} className="flex items-center gap-2">
+            <span className="font-mono text-xs">{String(r.props.path)}</span>
+            <span className="text-muted-foreground">→</span>
+            <span className="flex-1 truncate text-sm">{name(r.target)}</span>
+            <Button variant="ghost" size="icon" aria-label={`Unroute ${name(r.target)}`} disabled={busy}
+              onClick={() => run({ op: "unroute", gateway: gateway.name, target: r.target })}>
+              <X />
+            </Button>
+          </li>
+        ))}
+      </ul>
+      {free.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <select aria-label="Route to" className={cn(control, "h-8")} value={target} onChange={(e) => setTarget(e.target.value)}>
+            <option value="">App or site…</option>
+            {free.map((n) => (
+              <option key={n.id} value={n.id}>
+                {n.name}
+              </option>
+            ))}
+          </select>
+          <div className="flex items-end gap-2">
+            <div className="flex-1">
+              <TextField label="Path" value={path} placeholder="/api" onChange={setPath} />
+            </div>
+            <Button size="sm" variant="outline" disabled={busy || !target || !path}
+              onClick={async () => {
+                if (await run({ op: "route", gateway: gateway.name, target, path })) [setTarget(""), setPath("")];
+              }}>
+              Route
+            </Button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function PointedBy({ gateway, graph }: { gateway: ConceptNode; graph: Graph }) {
+  const records = graph.relations.filter((r) => r.kind === "record" && r.target === gateway.id);
+  return (
+    <section className="flex flex-col gap-3">
+      <Heading>Names</Heading>
+      <ul aria-label="Pointed at by" className="flex flex-col gap-1">
+        {records.length === 0 && <li className="text-sm text-muted-foreground">No name yet: plain HTTP on its address</li>}
+        {records.map((r) => (
+          <li key={r.source} className="font-mono text-xs">{String(r.props.host)}</li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** The names of a domain, and the gateway each points at. */
+function Names({ domain, graph, run, busy }: { domain: ConceptNode; graph: Graph; run: Run; busy: boolean }) {
+  const records = graph.relations.filter((r) => r.kind === "record" && r.source === domain.id);
+  const name = (id: string) => graph.nodes.find((n) => n.id === id)?.name ?? id;
+  const gateways = graph.nodes.filter((n) => n.kind === "gateway"); // pointing again at one changes its name
+  const [subdomain, setSubdomain] = useState("");
+  const [gateway, setGateway] = useState("");
+  return (
+    <section className="flex flex-col gap-3">
+      <Heading>Names</Heading>
+      <ul aria-label="Names" className="flex flex-col gap-2">
+        {records.length === 0 && <li className="text-sm text-muted-foreground">No name points anywhere yet</li>}
+        {records.map((r) => (
+          <li key={r.target} className="flex items-center gap-2">
+            <span className="font-mono text-xs">{String(r.props.host)}</span>
+            <span className="text-muted-foreground">→</span>
+            <span className="flex-1 truncate text-sm">{name(r.target)}</span>
+            <Button variant="ghost" size="icon" aria-label={`Unpoint ${String(r.props.host)}`} disabled={busy}
+              onClick={() => run({ op: "unpoint_domain", domain: domain.name, gateway: name(r.target) })}>
+              <X />
+            </Button>
+          </li>
+        ))}
+      </ul>
+      {gateways.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <TextField label="Subdomain" value={subdomain} placeholder={`www, or empty for ${String(domain.props.dns_name)}`} onChange={setSubdomain} />
+          <div className="flex items-center gap-2">
+            <select aria-label="Point at" className={cn(control, "h-8 flex-1")} value={gateway} onChange={(e) => setGateway(e.target.value)}>
+              <option value="">Gateway…</option>
+              {gateways.map((n) => (
+                <option key={n.id} value={n.name}>
+                  {n.name}
+                </option>
+              ))}
+            </select>
+            <Button size="sm" variant="outline" disabled={busy || !gateway}
+              onClick={async () => {
+                if (await run({ op: "point_domain", domain: domain.name, gateway, subdomain })) [setGateway(""), setSubdomain("")];
+              }}>
+              Point
+            </Button>
+          </div>
+        </div>
+      )}
+    </section>
   );
 }
 

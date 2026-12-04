@@ -52,6 +52,8 @@ describe("zones", () => {
     expect(zoneOf(node("bucket", "uploads"))).toBe("files");
     expect(zoneOf(node("queue", "jobs"))).toBe("files");
     expect(zoneOf(node("topic", "orders"))).toBe("files");
+    expect(zoneOf(node("gateway", "front"))).toBe("edge");
+    expect(zoneOf(node("domain", "shop"))).toBe("edge");
     expect(zoneOf(node("third_party", "stripe"))).toBe("outside");
   });
 
@@ -365,6 +367,33 @@ test("a link to a third party goes round the middle rather than cross the links 
     ],
   };
   const laid = await layoutGraph(g);
+  expectTidy(laid);
+  expect(crossings(laid)).toEqual([]);
+});
+
+test("domains and gateways: their own panel, left of users reach; a domain left of its gateway; labels name the path and the host", async () => {
+  const g: Graph = {
+    level: 1,
+    nodes: [
+      node("domain", "shop", { dns_name: "example.com" }), node("gateway", "front", { cdn: false }),
+      node("static_site", "web"), node("service", "api", { exposure: "internal" }), node("database", "main"),
+    ],
+    relations: [
+      rel("record", "domain:shop", "gateway:front", { host: "www.example.com" }),
+      rel("route", "gateway:front", "static_site:web", { path: "/" }),
+      rel("route", "gateway:front", "service:api", { path: "/api" }),
+      rel("link", "service:api", "database:main", { access: "rw" }),
+    ],
+  };
+  const laid = await layoutGraph(g);
+  const zones = laid.nodes.filter((n) => n.type === "zone").map((n) => (n.data as { label: string }).label);
+  expect(zones).toEqual(["Domains & gateways", "Users reach", "Apps", "Data"]);
+  expect(inside(laid, "domain:shop", "Domains & gateways") && inside(laid, "gateway:front", "Domains & gateways")).toBe(true);
+  const right = (label: string) => panel(laid, label).x + panel(laid, label).width;
+  expect(right("Domains & gateways")).toBeLessThan(panel(laid, "Users reach").x);
+  expect(boxOf(laid, "domain:shop").x + CARD.width).toBeLessThan(boxOf(laid, "gateway:front").x);
+  expect(edgeLabel(g.relations[0])).toBe("www.example.com");
+  expect(edgeLabel(g.relations[2])).toBe("/api");
   expectTidy(laid);
   expect(crossings(laid)).toEqual([]);
 });

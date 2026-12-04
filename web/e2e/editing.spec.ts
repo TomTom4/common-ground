@@ -181,6 +181,33 @@ test.describe("from an empty repo", () => {
     expect(tf).toContain('resource "google_pubsub_subscription" "orders_mailer"');
   });
 
+  test("add a gateway and a domain: drag the gateway to the site and the API, the domain to the gateway", async ({ page }) => {
+    await page.goto(EDIT_EMPTY_URL);
+    const add = async (kind: string, name: string, fill?: (d: ReturnType<typeof page.getByRole>) => Promise<void>) => {
+      await page.getByRole("button", { name: "Add", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "New concept" });
+      await dialog.getByText(kind, { exact: true }).click();
+      await dialog.getByLabel("Name", { exact: true }).fill(name);
+      if (fill) await fill(dialog);
+      await dialog.getByRole("button", { name: "Create" }).click();
+    };
+    await add("Gateway", "front", (d) => d.getByLabel("CDN").selectOption("on"));
+    await expect(card(page, "front")).toContainText("Gateway · CDN on");
+    await add("Domain", "shop", (d) => d.getByLabel("DNS name").fill("example.com"));
+    await expect(card(page, "shop")).toContainText("Cloud DNS");
+
+    await dragLink(page, "front", "web");
+    await expect(page.locator(".edge-label").filter({ hasText: /^\/$/ })).toHaveCount(1);
+    await dragLink(page, "front", "api");
+    await expect(page.locator(".edge-label").filter({ hasText: "/api" })).toHaveCount(1);
+    await dragLink(page, "shop", "front");
+    await expect(page.locator(".edge-label").filter({ hasText: "example.com" })).toHaveCount(1);
+    const tf = terraform(EDIT_EMPTY_REPO);
+    expect(tf).toContain('resource "google_compute_url_map" "front"');
+    expect(tf).toContain('domains = ["example.com"]');
+    expect(tf).toContain("enable_cdn");
+  });
+
   test("add a bucket, then drag from a service to it: bucket name and IAM grant", async ({ page }) => {
     await page.goto(EDIT_EMPTY_URL);
     await page.getByRole("button", { name: "Add", exact: true }).click();
